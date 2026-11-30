@@ -98,7 +98,17 @@ def insert_questions(
                 [user_id, *(row["id"] for row in rows)],
             )
         }
-        fresh = [row for row in rows if row["id"] not in existing]
+        # 同一份文件里可能把同一题写两遍：existing 只查了库，fresh 还要按本次
+        # 批次去重，否则 executemany 第二次同主键 → IntegrityError，整份失败。
+        fresh: list[dict[str, Any]] = []
+        duplicated: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            if row["id"] in existing or row["id"] in seen:
+                duplicated.append(row["question"])
+                continue
+            seen.add(row["id"])
+            fresh.append(row)
         conn.executemany(
             "INSERT INTO questions (id, question, answer, key_points, follow_ups, domain,"
             " topic, difficulty, company, round, source, status, user_id)"
@@ -117,7 +127,7 @@ def insert_questions(
         )
     return {
         "imported": len(fresh),
-        "duplicated": [row["question"] for row in rows if row["id"] in existing],
+        "duplicated": duplicated,
     }
 
 

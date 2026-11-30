@@ -92,6 +92,8 @@ export function CodeWorkbench({
   const [sendingFollowup, setSendingFollowup] = useState(false);
   const [followupError, setFollowupError] = useState<string | null>(null);
   const loadingRef = useRef(false);
+  const requestSeqRef = useRef(0); // 换题/换语言后，旧点评/追问响应作废
+  const languageRef = useRef<CodingLanguage>(language);
 
   /* 刷新恢复：代码 / 点评 / 追问 / 当前题目都按场次落 localStorage。
      300ms 防抖；隐私模式或配额不足时静默失败，工作台照常可用。 */
@@ -117,15 +119,17 @@ export function CodeWorkbench({
     return () => clearTimeout(timer);
   }, [storageKey, question, language, code, review, reviewedCode, turns, followupDraft]);
 
-  const loadQuestion = useCallback(async (lang: CodingLanguage) => {
+  const loadQuestion = useCallback(async () => {
     if (loadingRef.current) return;
     loadingRef.current = true;
+    requestSeqRef.current += 1; // 旧题的点评/追问立即作废
     setLoadingQuestion(true);
     setQuestionError(null);
     try {
       const next = await getRandomCodingQuestion();
       setQuestion(next);
-      setCode(starterCode(lang));
+      // 用「此刻」的语言，而不是发请求时捕获的语言：加载期间切语言不能被旧模板覆盖
+      setCode(starterCode(languageRef.current));
       setReview(null);
       setReviewedCode(null);
       setReviewError(null);
@@ -142,8 +146,8 @@ export function CodeWorkbench({
 
   useEffect(() => {
     if (!open || question !== null || questionError) return;
-    void loadQuestion(language);
-  }, [open, question, questionError, language, loadQuestion]);
+    void loadQuestion();
+  }, [open, question, questionError, loadQuestion]);
 
   useEffect(() => {
     if (!open) return;
@@ -157,11 +161,13 @@ export function CodeWorkbench({
   const handleNewQuestion = () => {
     const pristine = code.trim() === "" || code === starterCode(language);
     if (!pristine && !window.confirm("换题会清空当前代码，确认换题？")) return;
-    void loadQuestion(language);
+    void loadQuestion();
   };
 
   const handleLanguage = (next: CodingLanguage) => {
     if (next === language) return;
+    languageRef.current = next;
+    requestSeqRef.current += 1; // 旧语言的点评/追问立即作废
     setLanguage(next);
     // 代码还是当前语言的空白模板时才换模板；已经写了代码就保留（只换语法高亮）
     setCode((current) =>
@@ -175,16 +181,18 @@ export function CodeWorkbench({
 
   const handleReview = async () => {
     if (!question || !canSubmitReview(code, { reviewing, loadingQuestion })) return;
+    const seq = requestSeqRef.current;
     setReviewing(true);
     setReviewError(null);
     setFollowupError(null);
     try {
       const result = await postCodingReview(reviewBody(question.question_id, language, code));
+      if (seq !== requestSeqRef.current) return; // 换题/换语言：旧点评不能写回新题
       setReview(result.review);
       setReviewedCode(code);
       setTurns([]);
     } catch (err) {
-      setReviewError(codingErrorText(err));
+      if (seq === requestSeqRef.current) setReviewError(codingErrorText(err));
     } finally {
       setReviewing(false);
     }
@@ -192,6 +200,7 @@ export function CodeWorkbench({
 
   const handleFollowup = async () => {
     if (!question || !review || !canSendFollowup(followupDraft, sendingFollowup)) return;
+    const seq = requestSeqRef.current;
     const message = followupDraft.trim();
     setSendingFollowup(true);
     setFollowupError(null);
@@ -199,6 +208,7 @@ export function CodeWorkbench({
       const result = await postCodingFollowup(
         followupBody(question.question_id, language, code, review, message, turns),
       );
+      if (seq !== requestSeqRef.current) return;
       setTurns((prev) => [
         ...prev,
         { role: "user", content: message },
@@ -206,7 +216,7 @@ export function CodeWorkbench({
       ]);
       setFollowupDraft("");
     } catch (err) {
-      setFollowupError(codingErrorText(err));
+      if (seq === requestSeqRef.current) setFollowupError(codingErrorText(err));
     } finally {
       setSendingFollowup(false);
     }
@@ -282,7 +292,7 @@ export function CodeWorkbench({
                 </p>
                 <button
                   type="button"
-                  onClick={() => void loadQuestion(language)}
+                  onClick={() => void loadQuestion()}
                   className="shrink-0 rounded-md border border-room-line px-2 py-1 text-[10px] text-room-muted hover:text-room-ink"
                 >
                   重试

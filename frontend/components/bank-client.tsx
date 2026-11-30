@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronDown, ChevronRight, Search } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -48,6 +48,7 @@ export function BankClient() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const requestRef = useRef(0); // 快速筛选/翻页：只认最后一次请求
 
   useEffect(() => {
     getBankFacets()
@@ -56,21 +57,27 @@ export function BankClient() {
   }, []);
 
   const load = useCallback(async (next: BankFilters) => {
+    const requestId = ++requestRef.current;
     setLoading(true);
     setError(null);
     try {
       const body = await getBankQuestions(toQuery(next, PAGE_SIZE));
+      if (requestId !== requestRef.current) return;
       setData(body);
     } catch (err) {
+      if (requestId !== requestRef.current) return;
       setData(null);
       setError(err instanceof Error ? err.message : "题库加载失败");
     } finally {
-      setLoading(false);
+      if (requestId === requestRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load(filters);
+    return () => {
+      requestRef.current += 1; // 组件卸载/筛选切换：旧响应作废
+    };
   }, [filters, load]);
 
   // 数据变化后保证详情栏指向当前页的一道题；当前选中项不在了就落到第一条

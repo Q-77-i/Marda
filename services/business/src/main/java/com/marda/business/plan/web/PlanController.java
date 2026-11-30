@@ -9,6 +9,7 @@ import com.marda.business.plan.domain.SkipReason;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
@@ -56,7 +57,7 @@ public class PlanController {
     public PaginatedPlansResponse list(
             @RequestHeader("X-User-Id") String userId,
             @RequestParam(required = false) String status,
-            @RequestParam(defaultValue = "1") @Min(1) int page,
+            @RequestParam(defaultValue = "1") @Min(1) @Max(1_000_000) int page,
             @RequestParam(name = "page_size", defaultValue = "20") @Min(1) @Max(50) int pageSize) {
         return PaginatedPlansResponse.from(
                 plans.list(userId, planStatus(status), page, pageSize));

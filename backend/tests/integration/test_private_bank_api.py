@@ -107,6 +107,49 @@ async def test_编辑与归档恢复闭环(client, bank_db):
     assert restored.json()["status"] == "enabled"
 
 
+async def test_同一文件内重复题目只导入一次(client, bank_db):
+    """模板里同一题写两遍：按 DO NOTHING 语义导入一次，不能主键冲突 500。"""
+    duplicated = """# 重复
+
+【题目】同一道题写两遍？
+【答案】这是足够长的重复题参考答案，用来验证文件内去重。
+【关键点】去重
+
+# 重复
+
+【题目】同一道题写两遍？
+【答案】这是足够长的重复题参考答案，用来验证文件内去重。
+【关键点】去重
+"""
+    r = await client.post(
+        "/api/bank/private/upload",
+        files=_upload_files(duplicated, "重复.md"),
+        data={"domain": "rag", "difficulty": "L2"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["imported"] == 1
+    assert len(body["duplicated"]) == 1
+    assert (await client.get("/api/bank/private/questions")).json()["total"] == 1
+
+
+async def test_损坏PDF返回400而不是500(client, bank_db, monkeypatch):
+    from pypdf.errors import PdfReadError
+
+    from app.tools import private_parse
+
+    def boom(*args, **kwargs):
+        raise PdfReadError("bad pdf")
+
+    monkeypatch.setattr(private_parse, "parse_upload", boom)
+    r = await client.post(
+        "/api/bank/private/upload",
+        files={"file": ("bad.pdf", b"not a pdf", "application/pdf")},
+        data={"domain": "rag", "difficulty": "L2"},
+    )
+    assert r.status_code == 400, r.text
+
+
 async def test_只读题库上传返回明确409(client, bank_db, monkeypatch):
     """HA 把题库 SQLite 挂成 :ro；不能把「只读」这个部署边界变成 500。"""
     import sqlite3

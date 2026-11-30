@@ -40,21 +40,25 @@ export function RecommendGroups({
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const onGroupsRef = useRef(onGroups);
+  const requestRef = useRef(0); // 切换场次/重试：只认最后一次请求
 
   useEffect(() => {
     onGroupsRef.current = onGroups;
   }, [onGroups]);
 
   const load = useCallback(async () => {
+    const requestId = ++requestRef.current;
     setError(null);
     setGroups(null);
     setDegraded(false);
     try {
       const body = await getRecommendations(interviewId);
+      if (requestId !== requestRef.current) return;
       setGroups(body.groups);
       setDegraded(Boolean(body.degraded));
       onGroupsRef.current?.(body.groups);
     } catch (err) {
+      if (requestId !== requestRef.current) return;
       setError(err instanceof Error ? err.message : "推荐加载失败");
       onGroupsRef.current?.([]);
     }
@@ -62,6 +66,9 @@ export function RecommendGroups({
 
   useEffect(() => {
     void load();
+    return () => {
+      requestRef.current += 1; // 切场次/卸载：旧响应作废
+    };
   }, [load]);
 
   if (error) {

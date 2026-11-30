@@ -440,6 +440,12 @@ class SqliteStore:
             ).rowcount
             conn.execute("DELETE FROM answers WHERE interview_id=?", (interview_id,))
             conn.execute("DELETE FROM reports WHERE interview_id=?", (interview_id,))
+            # 场次都删了，relay 不能再把它的 finalized 事件发出去（含已发布的行一起清）
+            conn.execute(
+                "DELETE FROM agent_outbox"
+                " WHERE aggregate_type='interview' AND aggregate_id=?",
+                (interview_id,),
+            )
             if resume_id:
                 conn.execute(
                     "DELETE FROM resumes WHERE id=?"

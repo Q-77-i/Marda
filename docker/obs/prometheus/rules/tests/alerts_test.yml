@@ -97,6 +97,23 @@ tests:
 
   - interval: 15s
     input_series:
+      - series: 'pg_up{job="postgres",instance="postgres-exporter-main:9187",cluster="marda-ha"}'
+        values: '1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PostgresDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: postgres
+              instance: postgres-exporter-main:9187
+              cluster: marda-ha
+            exp_annotations:
+              summary: "PostgreSQL 不可达（业务库或 checkpoint 库）"
+              runbook: "docs/ops/可观测与运维.md#postgresdown"
+
+  - interval: 15s
+    input_series:
       - series: 'marda_pg_replication_lag_seconds{job="postgres",cluster="marda-ha"}'
         values: '0 0 20+0x40'
     alert_rule_test:
@@ -144,6 +161,9 @@ tests:
 
   - interval: 15s
     input_series:
+      # 延迟告警有最低请求速率门槛（J9）：必须一起喂 _count 序列，且速率 >2 req/s
+      - series: 'http_server_requests_seconds_count{job="business",status="200"}'
+        values: '0+40x50'
       - series: 'http_server_requests_seconds_bucket{job="business",le="0.05",status="200"}'
         values: '0+0x50'
       - series: 'http_server_requests_seconds_bucket{job="business",le="0.1",status="200"}'
@@ -160,7 +180,7 @@ tests:
               severity: warning
               job: business
             exp_annotations:
-              summary: "业务 API p95 超过 100ms"
+              summary: "业务 API p95 超过 100ms（有流量时）"
               runbook: "docs/ops/可观测与运维.md#highlatencyp95"
 
   - interval: 15s
@@ -176,7 +196,7 @@ tests:
           - exp_labels:
               severity: warning
             exp_annotations:
-              summary: "缓存命中率低于 80%"
+              summary: "缓存命中率低于 80%（有流量时）"
               runbook: "docs/ops/可观测与运维.md#cachehitratiolow"
 
   # 一次命中都没有：HIT 序列不存在，比率必须补 0 才能触发。
@@ -191,7 +211,7 @@ tests:
           - exp_labels:
               severity: warning
             exp_annotations:
-              summary: "缓存命中率低于 80%"
+              summary: "缓存命中率低于 80%（有流量时）"
               runbook: "docs/ops/可观测与运维.md#cachehitratiolow"
 
   - interval: 15s

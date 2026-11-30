@@ -48,6 +48,12 @@ async def upload_image(
         images.MAX_IMAGES_PER_INTERVIEW
     ):
         raise HTTPException(status_code=400, detail="本场面试的图片数量已达上限")
+    # 先看声明大小再读内容：超限文件不先整体物化到内存
+    if file.size is not None and file.size > images.MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"图片超过 {images.MAX_IMAGE_BYTES // (1024 * 1024)}MB 上限",
+        )
     data = await file.read()  # UploadFile 超过 1MB 即落临时文件，内存中只是这一份拷贝
     if len(data) > images.MAX_IMAGE_BYTES:
         raise HTTPException(

@@ -55,6 +55,7 @@ export function PrivateBankClient() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const requestRef = useRef(0); // 快速筛选/翻页：只认最后一次请求
 
   const [file, setFile] = useState<File | null>(null);
   const [domain, setDomain] = useState<string>(ENABLED_DOMAINS[0]);
@@ -65,20 +66,27 @@ export function PrivateBankClient() {
   const fileInput = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async (next: PrivateFilters) => {
+    const requestId = ++requestRef.current;
     setLoading(true);
     setError(null);
     try {
-      setData(await getPrivateQuestions(toPrivateQuery(next, PAGE_SIZE)));
+      const body = await getPrivateQuestions(toPrivateQuery(next, PAGE_SIZE));
+      if (requestId !== requestRef.current) return;
+      setData(body);
     } catch (err) {
+      if (requestId !== requestRef.current) return;
       setData(null);
       setError(err instanceof Error ? err.message : "题库加载失败");
     } finally {
-      setLoading(false);
+      if (requestId === requestRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load(filters);
+    return () => {
+      requestRef.current += 1; // 组件卸载/筛选切换：旧响应作废
+    };
   }, [filters, load]);
 
   function pickFile(next: File | null) {
@@ -115,19 +123,15 @@ export function PrivateBankClient() {
     }
   }
 
-  /** 编辑保存 / 归档恢复：返回更新后的整条，就地替换（不重载，避免翻页位置丢失）。 */
+  /** 编辑保存 / 归档恢复：失败必须抛出，由行内展示错误并保留输入，不能静默关闭表单。 */
   async function applyPatch(questionId: string, patch: PrivateQuestionPatch) {
-    try {
-      const updated = await patchPrivateQuestion(questionId, patch);
-      setData((prev) =>
-        prev
-          ? { ...prev, items: prev.items.map((i) => (i.question_id === questionId ? updated : i)) }
-          : prev,
-      );
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "保存失败");
-    }
+    const updated = await patchPrivateQuestion(questionId, patch);
+    setData((prev) =>
+      prev
+        ? { ...prev, items: prev.items.map((i) => (i.question_id === questionId ? updated : i)) }
+        : prev,
+    );
+    setError(null);
   }
 
   const pages = totalPages(data?.total ?? null, PAGE_SIZE);
@@ -429,11 +433,26 @@ function PrivateRow({
   onSave: (patch: PrivateQuestionPatch) => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const archived = item.status === "draft";
 
   useEffect(() => {
-    if (!open) setEditing(false); // 收起即放弃编辑态，不留半截改动
+    if (!open) {
+      setEditing(false); // 收起即放弃编辑态，不留半截改动
+      setSaveError(null);
+    }
   }, [open]);
+
+  async function save(patch: PrivateQuestionPatch): Promise<boolean> {
+    setSaveError(null);
+    try {
+      await onSave(patch);
+      return true;
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "保存失败");
+      return false;
+    }
+  }
 
   return (
     <li className="py-3">
@@ -458,10 +477,10 @@ function PrivateRow({
         editing ? (
           <EditForm
             item={item}
+            error={saveError}
             onCancel={() => setEditing(false)}
             onSubmit={async (patch) => {
-              await onSave(patch);
-              setEditing(false);
+              if (await save(patch)) setEditing(false);
             }}
           />
         ) : (
@@ -503,11 +522,16 @@ function PrivateRow({
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => void onSave({ status: archived ? "enabled" : "draft" })}
+                onClick={() => void save({ status: archived ? "enabled" : "draft" })}
               >
                 {archived ? "恢复使用" : "归档"}
               </Button>
             </div>
+            {saveError ? (
+              <p role="alert" className="text-xs text-destructive">
+                {saveError}
+              </p>
+            ) : null}
             <p className="text-xs text-muted-foreground">
               {archived ? "已归档的题不参与出题，恢复后重新进入出题池。" : "归档后不再参与出题，随时可恢复。"}
             </p>
@@ -520,10 +544,12 @@ function PrivateRow({
 
 function EditForm({
   item,
+  error,
   onSubmit,
   onCancel,
 }: {
   item: PrivateQuestion;
+  error: string | null;
   onSubmit: (patch: PrivateQuestionPatch) => Promise<void>;
   onCancel: () => void;
 }) {
@@ -612,6 +638,11 @@ function EditForm({
           </select>
         </Field>
       </div>
+      {error ? (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
       <div className="flex gap-2">
         <Button type="submit" size="sm" disabled={saving}>
           {saving ? "保存中…" : "保存"}

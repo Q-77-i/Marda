@@ -32,8 +32,10 @@ import { ListSkeleton } from "@/components/ui/skeleton";
 import { StatusBanner } from "@/components/ui/status-banner";
 import { StatusDot } from "@/components/ui/status-dot";
 import { deleteInterview, listInterviews, type InterviewPage } from "@/lib/api";
+import { clearSavedCodeWorkbench } from "@/lib/coding";
 import { difficultyLabel, interviewTypeLabel, isBehavioral } from "@/lib/constants";
 import { clearSavedDraft } from "@/lib/draft";
+import { clearSavedWhiteboardScene } from "@/lib/whiteboard";
 import { formatDuration, formatTime } from "@/lib/format";
 import {
   EMPTY_INTERVIEW_FILTERS,
@@ -129,6 +131,8 @@ export function InterviewList({
     try {
       await deleteInterview(id);
       clearSavedDraft(id);
+      clearSavedCodeWorkbench(id);
+      clearSavedWhiteboardScene(id);
       // 删到当页空且不在第一页 → 回退一页；否则原地重取（total/counts 都要刷新）
       const remaining = (data?.items.length ?? 1) - 1;
       const nextPage = pageAfterDelete(filters.page, remaining);

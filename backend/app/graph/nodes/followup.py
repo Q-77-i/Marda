@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
+from app import llm
 from app.agents.prompts import (
     FOLLOWUP_CLARIFY_TEMPLATE,
     FOLLOWUP_DEEPEN_BEHAVIORAL_TEMPLATE,
@@ -13,7 +15,7 @@ from app.agents.prompts import (
 )
 from app.config import get_settings
 from app.domain import QUESTION_TYPE_BEHAVIORAL
-from app.graph.rules import stream
+from app.graph.rules import degrade, stream
 from app.graph.rules.follow_up import (
     Decision,
     explain_decision,
@@ -22,6 +24,22 @@ from app.graph.rules.follow_up import (
 )
 from app.graph.state import InterviewState, TraceEvent, add_history, add_trace
 from app.tools import images as image_store
+
+logger = logging.getLogger(__name__)
+
+
+async def _speak_or(state: InterviewState, prompt: str, extra: list[dict], fallback: str) -> str:
+    """追问文案：上游可重试失败 → 固定追问 + degraded 标记；内容类失败仍抛。"""
+    try:
+        return await stream.speak(
+            [{"role": "system", "content": prompt}, *extra],
+            purpose="followup",  # 成本归因（P2-M10）
+        )
+    except llm.LLMError as exc:
+        degrade.reraise_if_content(exc)
+        logger.warning("追问文案生成失败，改用固定追问（P2-M9 降级）：%s", exc)
+        degrade.mark(state, degrade.FOLLOWUP_SKIPPED)
+        return await stream.speak_fallback("", fallback)
 
 
 def _deepen_only(question) -> bool:
@@ -56,9 +74,8 @@ async def followup_node(state: InterviewState) -> dict:
         prompt = FOLLOWUP_CLARIFY_TEMPLATE.format(
             persona=persona, question=question.text, answer=question.answer
         )
-        text = await stream.speak(
-            [{"role": "system", "content": prompt}, *extra],
-            purpose="followup",  # 成本归因（P2-M10）
+        text = await _speak_or(
+            state, prompt, extra, "能再具体讲讲你的思路吗？"
         )
     elif decision is Decision.MISSING:
         question.missing_used += 1
@@ -71,9 +88,8 @@ async def followup_node(state: InterviewState) -> dict:
             answer=question.answer,
             missed_points="；".join(unasked),
         )
-        text = await stream.speak(
-            [{"role": "system", "content": prompt}, *extra],
-            purpose="followup",  # 成本归因（P2-M10）
+        text = await _speak_or(
+            state, prompt, extra, "你刚才提到的那部分，能再展开说说吗？"
         )
     else:  # DEEPEN
         question.deepen_used += 1
@@ -92,10 +108,9 @@ async def followup_node(state: InterviewState) -> dict:
             prompt = template.format(
                 persona=persona, question=question.text, answer=question.answer
             )
-            text = await stream.speak(
-            [{"role": "system", "content": prompt}, *extra],
-            purpose="followup",  # 成本归因（P2-M10）
-        )
+            text = await _speak_or(
+                state, prompt, extra, "能再深入讲讲这里的权衡吗？"
+            )
     question.follow_up_count += 1
     question.followup_log.append(text)
     add_history(state, "assistant", text)
@@ -109,4 +124,5 @@ async def followup_node(state: InterviewState) -> dict:
         "current_question": question,
         "chat_history": state.chat_history,
         "trace_log": state.trace_log,
+        "degraded_reasons": state.degraded_reasons,
     }

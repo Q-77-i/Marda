@@ -9,16 +9,22 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.InvalidDataAccessApiUsageException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -114,6 +120,42 @@ public class ApiExceptionHandler {
                                                     HttpServletRequest request) {
         log.warn("数据约束冲突 request_id={}", requestId(request));
         return error(HttpStatus.CONFLICT, "CONFLICT", "数据冲突", Map.of(), request);
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiError> handleMethodNotSupported(
+            HttpRequestMethodNotSupportedException exception, HttpServletRequest request) {
+        return error(HttpStatus.METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED",
+                "请求方法不支持", Map.of(), request);
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiError> handleMediaTypeNotSupported(
+            HttpMediaTypeNotSupportedException exception, HttpServletRequest request) {
+        return error(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "UNSUPPORTED_MEDIA_TYPE",
+                "请求体类型不支持", Map.of(), request);
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<ApiError> handleMediaTypeNotAcceptable(
+            HttpMediaTypeNotAcceptableException exception, HttpServletRequest request) {
+        return error(HttpStatus.NOT_ACCEPTABLE, "NOT_ACCEPTABLE",
+                "无法生成客户端接受的响应类型", Map.of(), request);
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiError> handleNoResource(NoResourceFoundException exception,
+                                                     HttpServletRequest request) {
+        return error(HttpStatus.NOT_FOUND, "NOT_FOUND", "资源不存在", Map.of(), request);
+    }
+
+    /** SQL/用法错误是编程错误，不是「数据库不可用」——503 会误导排障与告警。 */
+    @ExceptionHandler({BadSqlGrammarException.class, InvalidDataAccessApiUsageException.class})
+    public ResponseEntity<ApiError> handleProgrammingDataAccess(
+            DataAccessException exception, HttpServletRequest request) {
+        log.error("数据库编程错误 request_id={}", requestId(request), exception);
+        return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR",
+                "服务内部错误", Map.of(), request);
     }
 
     @ExceptionHandler(DataAccessException.class)

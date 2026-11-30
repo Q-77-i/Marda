@@ -87,7 +87,8 @@ import {
 } from "@/lib/voice";
 import { micLabel, voiceWaveState } from "@/lib/voice-wave";
 import { latestQuestionText, panelFromSearch, type RoomPanel, type RoomTab } from "@/lib/room-tabs";
-import { boardSubmitText } from "@/lib/whiteboard";
+import { codeWorkbenchStorageKey } from "@/lib/coding";
+import { boardSubmitText, whiteboardStorageKey } from "@/lib/whiteboard";
 import {
   StreamBuffer,
   applyStreamAction,
@@ -179,6 +180,7 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
   const cameraStartingRef = useRef(false); // 连点防护：starting 期间第二次点击直接拦住
   const mountedRef = useRef(false); // 异步 getMediaUser 期间离开页面时，晚到的流要收掉
   const roomLockedRef = useRef(false); // 只读回放/已结束：摄像头不得再开
+  const pickingRef = useRef(false); // 压缩/选择互斥：两次并发 handlePick 会各自按旧数量放行
   const streamAbortRef = useRef<AbortController | null>(null); // 离开页面时中断 SSE
   const panelRestoredRef = useRef(false); // 刷新恢复工作台面板只试一次
   const nearBottomRef = useRef(true);
@@ -229,26 +231,31 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
   /** 选择截图 → 逐张校验 + 压缩 → 进预览（压缩后即上传物，预览所见即所传）。 */
   const handlePick = useCallback(
     async (files: FileList | null) => {
-      if (!files || files.length === 0) return;
-      setError(null);
-      let count = attachments.length;
-      const added: Attachment[] = [];
-      for (const file of Array.from(files)) {
-        const problem = pickError(file, count);
-        if (problem) {
-          setNotice(problem);
-          break;
+      if (!files || files.length === 0 || pickingRef.current) return;
+      pickingRef.current = true;
+      try {
+        setError(null);
+        let count = attachments.length;
+        const added: Attachment[] = [];
+        for (const file of Array.from(files)) {
+          const problem = pickError(file, count);
+          if (problem) {
+            setNotice(problem);
+            break;
+          }
+          try {
+            const blob = await compressImage(file);
+            added.push({ blob, url: URL.createObjectURL(blob) });
+            count += 1;
+          } catch {
+            setNotice("这张图片读不出来，请换一张（支持 PNG / JPEG / WebP）。");
+            break;
+          }
         }
-        try {
-          const blob = await compressImage(file);
-          added.push({ blob, url: URL.createObjectURL(blob) });
-          count += 1;
-        } catch {
-          setNotice("这张图片读不出来，请换一张（支持 PNG / JPEG / WebP）。");
-          break;
-        }
+        if (added.length > 0) setAttachments((prev) => [...prev, ...added]);
+      } finally {
+        pickingRef.current = false;
       }
-      if (added.length > 0) setAttachments((prev) => [...prev, ...added]);
     },
     [attachments.length],
   );
@@ -920,8 +927,16 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
           streamAbort.signal,
         );
       } catch (err) {
-        // 主动 abort（离开页面）不是失败：不要再记 pending/错误横幅
-        if (!streamAbort.signal.aborted && !(err instanceof UnauthorizedError)) {
+        if (err instanceof UnauthorizedError) {
+          // 401：提交前草稿已被清空；先把回答放回输入框并落 localStorage，
+          // 登录恢复后还能看到（结束指令不恢复）。
+          if (text !== END_COMMAND) {
+            draftRef.current = text;
+            setDraft(text);
+            writeSavedDraft(interviewId, text);
+          }
+        } else if (!streamAbort.signal.aborted) {
+          // 主动 abort（离开页面）不是失败：不要再记 pending/错误横幅
           failed(err instanceof Error ? err.message : "网络异常，请重试");
         }
         queueRef.current.clear(); // 丢弃未吐完的残缺文案，避免与错误提示混淆
@@ -1835,7 +1850,7 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
           disabled={busy || loading || finished || readonly}
           attaching={attaching}
           onSubmit={submitBoard}
-          storageKey={`marda.whiteboard.${interviewId}`}
+          storageKey={whiteboardStorageKey(interviewId)}
         />
       ) : null}
 
@@ -1846,7 +1861,7 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
             setCodeOpen(false);
             writePanelQuery(null);
           }}
-          storageKey={`marda.coding.${interviewId}`}
+          storageKey={codeWorkbenchStorageKey(interviewId)}
         />
       ) : null}
     </div>

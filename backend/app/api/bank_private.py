@@ -16,6 +16,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field, field_validator, model_validator
+from pypdf.errors import PyPdfError
 
 from app.api.auth import get_current_user
 from app.config import get_settings
@@ -112,7 +113,8 @@ async def upload(
 
     try:
         records, errors = await asyncio.to_thread(private_parse.parse_upload, filename, data)
-    except ValueError as exc:  # 编码无法识别 / PDF 读取失败等可预期错误
+    except (ValueError, PyPdfError) as exc:
+        # 编码无法识别 / 空文件 / 损坏或加密 PDF：都是用户可修正的输入，不是 500
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     db_path = get_settings().db_path
