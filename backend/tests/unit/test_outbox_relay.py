@@ -20,7 +20,8 @@ class FakeStore:
         self.published: list[str] = []
         self.failed: list[tuple[list[str], str, str]] = []
 
-    def claim_outbox_batch(self, *, limit=100, lease_s=60):
+    def claim_outbox_batch(self, *, limit=100, lease_s=60, max_attempts=10):
+        self.max_attempts = max_attempts
         claimed, self.rows = self.rows[:limit], self.rows[limit:]
         return claimed
 
@@ -61,6 +62,14 @@ def _row(row_id: str, *, payload: str | None = None, attempts: int = 0) -> dict:
         "payload": payload if payload is not None else json.dumps(event),
         "attempts": attempts,
     }
+
+
+def test_达到重试上限的配置透传给领取查询():
+    store = FakeStore([_row("e1")])
+
+    run_once(store, FakePublisher(), now=NOW, max_attempts=3)
+
+    assert store.max_attempts == 3
 
 
 def test_一轮把整批发布并标记():

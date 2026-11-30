@@ -527,10 +527,13 @@ class SqliteStore:
         """
         rows = self._read(
             lambda conn: conn.execute(
-                "SELECT i.id AS interview_id, r.payload, i.position, i.difficulty, i.started_at"
+                # 先取最新的 limit 场，再按时间升序返回：不能让 LIMIT 直接截断最早的一批
+                "SELECT interview_id, payload, position, difficulty, started_at FROM ("
+                " SELECT i.id AS interview_id, r.payload, i.position, i.difficulty, i.started_at"
                 " FROM reports r JOIN interviews i ON i.id = r.interview_id"
                 " WHERE i.user_id=?"
-                " ORDER BY i.started_at ASC, i.id ASC LIMIT ?",
+                " ORDER BY i.started_at DESC, i.id DESC LIMIT ?"
+                ") latest ORDER BY started_at ASC, interview_id ASC",
                 (user_id, limit),
             ).fetchall()
         )

@@ -226,8 +226,12 @@ public class LearningPlanService {
         return getCached(userId, planId).value();
     }
 
-    /** 详情读缓存：键含 user（防越权），写任务后失效。 */
-    @Transactional(readOnly = true)
+    /** 详情读缓存：键含 user（防越权），写任务后失效。
+     *
+     * <p>**不要加 @Transactional**：Spring 的事务管理器会在方法入口就取走 Hikari 连接，
+     * 缓存命中（零 SQL）也会占着连接，命中率再高也超不过 `maximum-pool-size`。
+     * loader 内的两次读各自自动提交；缓存本来就是弱一致语义，不需要跨查询快照。
+     */
     public CacheResult<PlanView> getCached(String userId, UUID planId) {
         return cache.getOrLoad(
                 "learning.plan",
@@ -299,8 +303,10 @@ public class LearningPlanService {
         return todayCached(userId).value();
     }
 
-    /** 今日任务读缓存：日期进 key（跨午夜不会读到昨天的列表），写任务后失效。 */
-    @Transactional(readOnly = true)
+    /** 今日任务读缓存：日期进 key（跨午夜不会读到昨天的列表），写任务后失效。
+     *
+     * <p>同 {@link #getCached}：不能加 @Transactional，否则缓存命中仍占 DB 连接。
+     */
     public CacheResult<TodayView> todayCached(String userId) {
         LocalDate date = todayDate();
         Instant endOfToday = date.plusDays(1).atStartOfDay(zone).toInstant();

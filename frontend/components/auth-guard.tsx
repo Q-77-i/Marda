@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { clearImageCache } from "@/lib/image-cache";
 import { getToken, TOKEN_STORAGE_KEY } from "@/lib/session";
 
 /**
@@ -28,6 +29,7 @@ export function AuthGuard({ children }: { children: ReactNode }) {
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key === TOKEN_STORAGE_KEY && !event.newValue) {
+        clearImageCache();
         setAuthed(false);
         router.replace("/login");
       }

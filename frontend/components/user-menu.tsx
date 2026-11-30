@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { fetchMe, type Me } from "@/lib/auth";
+import { clearImageCache } from "@/lib/image-cache";
 import { clearToken } from "@/lib/session";
 
 /**
@@ -33,6 +34,7 @@ export function UserMenu() {
 
   function handleLogout() {
     clearToken();
+    clearImageCache();
     router.replace("/login");
   }
 

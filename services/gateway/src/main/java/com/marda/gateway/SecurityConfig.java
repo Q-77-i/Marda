@@ -5,6 +5,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
@@ -25,7 +26,8 @@ import java.util.Objects;
 public class SecurityConfig {
 
     @Bean
-    SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http) {
+    SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http,
+                                                 GatewayErrorWriter errors) {
         return http
                 .csrf(ServerHttpSecurity.CsrfSpec::disable)
                 .httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
@@ -37,7 +39,19 @@ public class SecurityConfig {
                         .permitAll()
                         .anyExchange()
                         .authenticated())
-                .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
+                // 401/403 也走 J1 信封（默认实现是空 body，与网关自己的 429/503 不一致）。
+                .exceptionHandling(handling -> handling
+                        .authenticationEntryPoint((exchange, exception) -> errors.write(
+                                exchange, HttpStatus.UNAUTHORIZED,
+                                GatewayErrorWriter.UNAUTHORIZED, "未登录或登录已过期", null))
+                        .accessDeniedHandler((exchange, denied) -> errors.write(
+                                exchange, HttpStatus.FORBIDDEN,
+                                GatewayErrorWriter.FORBIDDEN, "无权访问", null)))
+                .oauth2ResourceServer(oauth2 -> oauth2
+                        .jwt(Customizer.withDefaults())
+                        .authenticationEntryPoint((exchange, exception) -> errors.write(
+                                exchange, HttpStatus.UNAUTHORIZED,
+                                GatewayErrorWriter.UNAUTHORIZED, "未登录或登录已过期", null)))
                 .build();
     }
 
