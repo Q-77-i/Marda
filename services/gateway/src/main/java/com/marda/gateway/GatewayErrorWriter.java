@@ -21,6 +21,8 @@ public class GatewayErrorWriter {
 
     public static final String RATE_LIMITED = "RATE_LIMITED";
     public static final String DEPENDENCY_UNAVAILABLE = "DEPENDENCY_UNAVAILABLE";
+    public static final String UNAUTHORIZED = "UNAUTHORIZED";
+    public static final String FORBIDDEN = "FORBIDDEN";
 
     private final ObjectMapper objectMapper;
 

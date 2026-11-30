@@ -53,6 +53,7 @@ class RelaySettings(BaseSettings):
     outbox_lease_s: int = 60
     outbox_backoff_base_s: float = 1.0
     outbox_backoff_max_s: float = 60.0
+    outbox_max_attempts: int = 10
     outbox_retention_days: int = 30
 
 
@@ -108,11 +109,14 @@ def run_once(
     lease_s: int = 60,
     base_s: float = 1.0,
     max_s: float = 60.0,
+    max_attempts: int = 10,
     now: datetime | None = None,
 ) -> RelayResult:
     """领一批 → 发布 → 标记；返回本轮计数（供日志 / 演练证据）。"""
     now = now or datetime.now(timezone.utc)
-    rows = store.claim_outbox_batch(limit=limit, lease_s=lease_s)
+    rows = store.claim_outbox_batch(
+        limit=limit, lease_s=lease_s, max_attempts=max_attempts
+    )
     result = RelayResult(claimed=len(rows))
     if not rows:
         return result
@@ -154,6 +158,11 @@ def run_once(
                 timespec="microseconds"
             ),
         )
+        if attempts >= max_attempts:
+            logger.warning(
+                "outbox 行 %s 达到重试上限 %d，停止领取（last_error=%s）",
+                row_id, max_attempts, errors[row_id],
+            )
 
     result.published = len(published_ids)
     result.failed = len(errors)
@@ -273,6 +282,7 @@ def main() -> int:
                     lease_s=settings.outbox_lease_s,
                     base_s=settings.outbox_backoff_base_s,
                     max_s=settings.outbox_backoff_max_s,
+                    max_attempts=settings.outbox_max_attempts,
                 )
                 if result.claimed:
                     logger.info(

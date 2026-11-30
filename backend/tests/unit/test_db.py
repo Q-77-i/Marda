@@ -267,3 +267,22 @@ def test_旧库自动补interview_type列(tmp_path):
     row = db.get_interview(path, "old-1")
     assert row["interview_type"] is None
     db.ensure_schema(path)  # 幂等
+
+
+def test_list_reports_取最近200场并按时间升序(tmp_path):
+    """档案曲线必须包含最新场次；旧实现取的是最早的 200 场。"""
+    target = tmp_path / "marda.sqlite3"
+    db.ensure_schema(target)
+    for index in range(201):
+        interview_id = f"iv-{index:03d}"
+        db.create_interview(
+            target, interview_id=interview_id, position="Agent",
+            question_count=1, user_id="u1",
+        )
+        db.finalize_interview(target, interview_id, [], {"n": index})
+
+    rows = db.list_reports(target, user_id="u1")
+
+    assert len(rows) == 200
+    assert rows[0]["interview_id"] == "iv-001"
+    assert rows[-1]["interview_id"] == "iv-200"

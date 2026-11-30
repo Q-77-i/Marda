@@ -198,3 +198,17 @@ def test_pg_skip_locked_不会重复领取正在被处理的行(pg):
                 assert other.claim_outbox_batch(limit=10) == []
     finally:
         other.close()
+
+
+@requires_pg
+def test_pg_达到重试上限的行不再被领取(pg):
+    import psycopg
+
+    _create_interview()
+    db.finalize_interview(DSN, "iv-1", _records(), _report(), event=_event())
+    with psycopg.connect(DSN) as connection:
+        connection.execute("UPDATE agent_outbox SET attempts=10")
+        connection.commit()
+
+    assert pg.claim_outbox_batch(limit=10, max_attempts=10) == []
+    assert len(pg.claim_outbox_batch(limit=10, max_attempts=11)) == 1

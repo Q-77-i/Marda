@@ -70,7 +70,10 @@ class GatewayIntegrationTest {
     void learning_route_requires_auth() {
         webTestClient.get().uri("/api/v1/learning/plans")
                 .exchange()
-                .expectStatus().isUnauthorized();
+                .expectStatus().isUnauthorized()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED")
+                .jsonPath("$.request_id").isNotEmpty();
     }
 
     @Test
@@ -78,7 +81,10 @@ class GatewayIntegrationTest {
         webTestClient.get().uri("/api/v1/learning/plans")
                 .header("Authorization", "Bearer not-a-jwt")
                 .exchange()
-                .expectStatus().isUnauthorized();
+                .expectStatus().isUnauthorized()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED")
+                .jsonPath("$.request_id").isNotEmpty();
     }
 
     @Test

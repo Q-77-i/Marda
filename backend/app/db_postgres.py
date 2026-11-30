@@ -391,11 +391,14 @@ class PostgresStore:
             conn.commit()
         return inserted
 
-    def claim_outbox_batch(self, *, limit: int = 100, lease_s: int = 60) -> list[dict]:
+    def claim_outbox_batch(
+        self, *, limit: int = 100, lease_s: int = 60, max_attempts: int = 10
+    ) -> list[dict]:
         """领一批待发事件：`FOR UPDATE SKIP LOCKED` + 租约，多 relay 安全。
 
         租约写在 `next_attempt_at`：relay 崩溃时，其他 relay 在租约到期后接手；
         发布成功后由 `mark_outbox_published` 落 `published_at`。
+        `attempts >= max_attempts` 的毒药行不再领取（仍留在表里供运维查看/重放）。
         """
         now = datetime.now(timezone.utc)
         lease_until = (now + timedelta(seconds=lease_s)).isoformat(timespec="microseconds")
@@ -405,6 +408,7 @@ class PostgresStore:
                 WITH batch AS (
                     SELECT id FROM agent_outbox
                     WHERE published_at IS NULL
+                      AND attempts < %s
                       AND (next_attempt_at IS NULL OR next_attempt_at <= %s)
                     ORDER BY created_at, id
                     LIMIT %s
@@ -416,7 +420,7 @@ class PostgresStore:
                 WHERE o.id = batch.id
                 RETURNING o.*
                 """,
-                (now.isoformat(timespec="microseconds"), limit, lease_until),
+                (max_attempts, now.isoformat(timespec="microseconds"), limit, lease_until),
             ).fetchall()
             conn.commit()
         return [dict(row) for row in rows]
@@ -554,10 +558,13 @@ class PostgresStore:
     def list_reports(self, *, user_id: str, limit: int = 200) -> list[dict]:
         with self._pool.connection() as conn:
             rows = conn.execute(
-                "SELECT i.id AS interview_id, r.payload, i.position, i.difficulty, i.started_at"
+                # 先取最新的 limit 场，再按时间升序返回（同 SQLite 口径）
+                "SELECT interview_id, payload, position, difficulty, started_at FROM ("
+                " SELECT i.id AS interview_id, r.payload, i.position, i.difficulty, i.started_at"
                 " FROM reports r JOIN interviews i ON i.id = r.interview_id"
                 " WHERE i.user_id=%s"
-                " ORDER BY i.started_at ASC, i.id ASC LIMIT %s",
+                " ORDER BY i.started_at DESC, i.id DESC LIMIT %s"
+                ") latest ORDER BY started_at ASC, interview_id ASC",
                 (user_id, limit),
             ).fetchall()
         out = []

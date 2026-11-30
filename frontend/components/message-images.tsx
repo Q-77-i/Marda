@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { authorizedFetch } from "@/lib/http";
+import { cachedImage, rememberImage } from "@/lib/image-cache";
 
 /**
  * 消息里的图片缩略图（P2-M6 FR-26）：面试气泡与只读回放共用同一条渲染路径。
@@ -12,14 +13,12 @@ import { authorizedFetch } from "@/lib/http";
  * objectURL 按「场次/id」缓存：同一条消息反复渲染只取一次；失败给占位不静默。
  */
 
-const cache = new Map<string, string>();
-
 function useImageUrl(interviewId: string, imageId: string): string | "error" | null {
   const key = `${interviewId}/${imageId}`;
-  const [url, setUrl] = useState<string | "error" | null>(() => cache.get(key) ?? null);
+  const [url, setUrl] = useState<string | "error" | null>(() => cachedImage(key) ?? null);
 
   useEffect(() => {
-    const cached = cache.get(key);
+    const cached = cachedImage(key);
     if (cached) {
       setUrl(cached);
       return;
@@ -32,7 +31,7 @@ function useImageUrl(interviewId: string, imageId: string): string | "error" | n
       })
       .then((blob) => {
         const objectUrl = URL.createObjectURL(blob);
-        cache.set(key, objectUrl);
+        rememberImage(key, objectUrl);
         if (active) setUrl(objectUrl);
       })
       .catch(() => {
