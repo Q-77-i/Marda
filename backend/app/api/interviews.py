@@ -367,7 +367,8 @@ async def get_interview_recommendations(
     """学习推荐（FR-20）：报告短板域 → 混合检索资料卡片。
 
     与报告端点同一 404 判据（未结束/不存在/越权），因为推荐读的就是报告 payload
-    （weaknesses + 逐题漏点）；检索失败不吞——500 透传，前端给错误态 + 重试。
+    （weaknesses + 逐题漏点）。rerank 失败回退 RRF 融合序并在响应标 `degraded`；
+    嵌入/Qdrant 等其它检索失败仍 500 透传，前端给错误态 + 重试。
 
     行为面（P1-M11 D5）：推荐检索的是六大技术域，行为面场次没有可推的域——
     直接返回空分组，不做无效检索（前端也不渲染推荐卡）。
@@ -385,12 +386,14 @@ async def get_interview_recommendations(
             "interview_id": interview_id,
             "position": payload.get("position", ""),
             "groups": [],
+            "degraded": False,
         }
     groups = await recommend.recommend_for_report(payload)
     return {
         "interview_id": interview_id,
         "position": payload.get("position", ""),
         "groups": groups,
+        "degraded": any(group.get("degraded") for group in groups),
     }
 
 

@@ -385,6 +385,8 @@ export type RecommendationsResponse = {
   interview_id: string;
   position: string;
   groups: RecommendationGroup[];
+  /** rerank 失败、已回退 RRF 融合序（J9）；旧后端无此字段按 false 处理 */
+  degraded?: boolean;
 };
 
 /** 学习推荐（FR-20）：读该场报告的短板域现检索，未结束/无报告 404。 */

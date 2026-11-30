@@ -36,6 +36,7 @@ export function RecommendGroups({
   onGroups?: (groups: RecommendationGroup[]) => void;
 }) {
   const [groups, setGroups] = useState<RecommendationGroup[] | null>(null);
+  const [degraded, setDegraded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const onGroupsRef = useRef(onGroups);
@@ -47,9 +48,11 @@ export function RecommendGroups({
   const load = useCallback(async () => {
     setError(null);
     setGroups(null);
+    setDegraded(false);
     try {
       const body = await getRecommendations(interviewId);
       setGroups(body.groups);
+      setDegraded(Boolean(body.degraded));
       onGroupsRef.current?.(body.groups);
     } catch (err) {
       setError(err instanceof Error ? err.message : "推荐加载失败");
@@ -90,6 +93,14 @@ export function RecommendGroups({
 
   return (
     <div className="flex flex-col gap-6">
+      {degraded ? (
+        <p
+          role="status"
+          className="rounded-lg border border-dashed border-border bg-muted/30 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground"
+        >
+          排序服务暂不可用，当前按融合检索顺序展示推荐（质量可能略降）；可稍后重试。
+        </p>
+      ) : null}
       {groups.map((group) => {
         const notice = groupNotice(group.status);
         return (

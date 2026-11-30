@@ -163,6 +163,22 @@ async def test_rerank抛错透传(install):
         await hybrid_search.hybrid_search("q", embedder=f["embedder"], qclient=f["qdrant"], ranker=boom, db_path=Path("x"))
 
 
+async def test_rerank失败可按调用方开关降级(install):
+    """推荐路径开启降级：rerank 402/超时 → 回退 RRF 融合序，并带 degraded 标记。"""
+    f = install(["q3", "q1", "q2"])
+
+    async def boom(query, documents, *, top_n=None):
+        raise RuntimeError("402 Payment Required")
+
+    result = await hybrid_search.hybrid_search(
+        "q", k=3, embedder=f["embedder"], qclient=f["qdrant"], ranker=boom,
+        db_path=Path("x"), degrade_on_rerank_failure=True,
+    )
+
+    assert [r["question_id"] for r in result] == ["q3", "q1", "q2"]  # RRF 候选序
+    assert result.degraded is True
+
+
 async def test_payload缺question_id的脏数据跳过(install):
     f = install(["q1"])
 
