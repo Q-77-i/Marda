@@ -190,7 +190,7 @@ jobs:
         run: uv run pytest -m "postgres or redis or kafka" -q
 
   compose-config:
-    name: HA compose 配置校验（不起容器）
+    name: compose 配置校验（HA + OBS，不起容器）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -204,6 +204,16 @@ jobs:
         run: |
           cp .env.example .env
           docker compose -f docker-compose.ha.yml --profile agent --profile events config -q
+
+      - name: 校验 OBS compose
+        run: docker compose -f docker-compose.obs.yml config -q
+
+      - name: Prometheus 规则单测（promtool）
+        run: |
+          docker run --rm \
+            -v "$PWD/docker/obs/prometheus/rules:/rules:ro" \
+            --entrypoint promtool prom/prometheus:v2.55.1 \
+            test rules /rules/tests/alerts_test.yml
 
   redline:
     name: 语料红线（CI 可查部分：入库守卫 + 检查器自检）

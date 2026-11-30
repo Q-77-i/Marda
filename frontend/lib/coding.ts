@@ -167,6 +167,19 @@ function validReview(value: unknown): value is CodeReview {
   );
 }
 
+/** 代码工作台按场次存的键；删除场次时也要清，避免几 MB 快照永久残留。 */
+export function codeWorkbenchStorageKey(interviewId: string): string {
+  return `marda.coding.${interviewId}`;
+}
+
+export function clearSavedCodeWorkbench(interviewId: string): void {
+  try {
+    globalThis.localStorage?.removeItem(codeWorkbenchStorageKey(interviewId));
+  } catch {
+    // 隐私模式/存储不可用：没有可清的东西
+  }
+}
+
 /**
  * 解析 localStorage 里的代码工作台快照（纯函数，便于 vitest）。
  *

@@ -241,6 +241,11 @@ describe("节点时间线的标尺与文案（P2-M12）", () => {
     expect(durationLabel(59999)).toBe("60.0s");
     expect(durationLabel(60000)).toBe("1m 00s");
     expect(durationLabel(75400)).toBe("1m 15s");
+    // 四舍五入跨越进位：不能出现 59m 60s / 1h 60m
+    expect(durationLabel(3_599_999)).toBe("1h 00m");
+    expect(durationLabel(7_199_999)).toBe("2h 00m");
+    expect(durationLabel(7_140_000)).toBe("1h 59m");
+    expect(durationLabel(3_540_000)).toBe("59m 00s");
     expect(durationLabel(null)).toBeNull();
   });
 });

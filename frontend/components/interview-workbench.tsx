@@ -51,6 +51,7 @@ export function InterviewWorkbench({
 }) {
   const [elementCount, setElementCount] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const boardRef = useRef<WhiteboardHandle | null>(null);
 
   const setBoard = useCallback((handle: WhiteboardHandle) => {
@@ -78,11 +79,17 @@ export function InterviewWorkbench({
   const handleSubmit = async () => {
     if (!ready) return;
     setSubmitting(true);
+    setExportError(null);
     try {
       const blob = await boardRef.current?.exportPng();
-      if (!blob) return;
+      if (!blob) {
+        setExportError("白板导出为空，请画一点内容或稍后重试");
+        return;
+      }
       const ok = await onSubmit(blob);
       if (ok) onClose();
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "白板导出失败，请重试");
     } finally {
       setSubmitting(false);
     }
@@ -134,9 +141,9 @@ export function InterviewWorkbench({
       </div>
 
       <footer className="flex flex-none flex-col gap-2 border-t border-room-line bg-room-bg px-4 py-3 md:px-6">
-        {error ? (
+        {error || exportError ? (
           <p role="alert" className="text-[10.5px] text-room-danger">
-            {error}
+            {exportError ?? error}
           </p>
         ) : null}
         {notice ? (

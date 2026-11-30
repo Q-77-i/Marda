@@ -89,6 +89,16 @@ def test_不传事件不写outbox(tmp_path):
     assert _rows(target, "SELECT * FROM agent_outbox") == []
 
 
+def test_删除场次会清掉该场的outbox事件(tmp_path):
+    """删除场次后 relay 不能再给已删除场次发 finalized 事件。"""
+    target = _prepare(tmp_path)
+    db.finalize_interview(target, "iv-1", _records(), _report(), event=_event())
+
+    assert db.delete_interview(target, "iv-1") is True
+
+    assert _rows(target, "SELECT * FROM agent_outbox") == []
+
+
 def test_重复finalize只有一条事件(tmp_path):
     target = _prepare(tmp_path)
 

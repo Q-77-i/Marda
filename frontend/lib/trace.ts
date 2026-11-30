@@ -63,13 +63,17 @@ export function durationLabel(durationMs: number | null): string | null {
   if (typeof durationMs !== "number" || !Number.isFinite(durationMs)) return null;
   if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
   if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(1)}s`;
-  if (durationMs < 3_600_000) {
-    const minutes = Math.floor(durationMs / 60_000);
-    const seconds = Math.round((durationMs % 60_000) / 1000);
+  /* 先四舍五入到整秒再拆分钟，避免 3_599_999 → 「59m 60s」；
+     跨过 3600s 时落到小时档（3_599_999 → 1h 00m）。 */
+  const totalSeconds = Math.round(durationMs / 1000);
+  if (totalSeconds < 3600) {
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
     return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
   }
-  const hours = Math.floor(durationMs / 3_600_000);
-  const minutes = Math.round((durationMs % 3_600_000) / 60_000);
+  const totalMinutes = Math.round(durationMs / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
   return `${hours}h ${String(minutes).padStart(2, "0")}m`;
 }
 

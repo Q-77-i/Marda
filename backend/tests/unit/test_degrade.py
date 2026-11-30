@@ -150,6 +150,26 @@ async def test_内容类失败仍然抛给上层(monkeypatch, events):
     assert state.degraded_reasons == []
 
 
+async def test_追问文案降级为固定追问(monkeypatch, events):
+    """评分可用但追问 LLM 不可用：照常追问固定文案 + 标记降级，不能整轮 SSE error。"""
+    from app.graph.nodes import followup as followup_node_module
+
+    _fail_llm(monkeypatch)
+    question = _record()
+    state = InterviewState(current_question=question, question_count=5)
+    monkeypatch.setattr(
+        followup_node_module,
+        "explain_decision",
+        lambda *args, **kwargs: (Decision.CLARIFY, Reason.ERROR_FLAG),
+    )
+
+    updates = await followup_node_module.followup_node(state)
+
+    assert "具体" in state.chat_history[-1]["content"]
+    assert state.degraded_reasons == [degrade.FOLLOWUP_SKIPPED]
+    assert updates["degraded_reasons"] == [degrade.FOLLOWUP_SKIPPED]
+
+
 async def test_评分降级为未评分(monkeypatch, events):
     _fail_llm(monkeypatch)
     question = _record()

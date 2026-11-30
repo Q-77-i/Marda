@@ -11,6 +11,8 @@
  */
 
 const TOKEN_KEY = "marda_token";
+/** 给同源其他标签页监听登出用（storage 事件只在其他标签触发）。 */
+export const TOKEN_STORAGE_KEY = TOKEN_KEY;
 
 /**
  * 探测存储可用性：读属性与写入都可能抛（Safari 隐私模式、企业策略），

@@ -23,6 +23,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -260,6 +261,66 @@ class PlanApiIntegrationTest {
     }
 
     @Test
+    void null_weak_domain_element_is_unprocessable() {
+        ResponseEntity<JsonNode> response = postPlan("""
+                {
+                  "source_interview_id": "iv-null-element",
+                  "position": "Agent",
+                  "interview_type": "tech",
+                  "report_summary": {
+                    "overall": 3.0,
+                    "weak_domains": [null]
+                  }
+                }
+                """, "iv-null-element");
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(response.getBody().get("code").asText()).isEqualTo("VALIDATION_ERROR");
+    }
+
+    @Test
+    void missing_weak_domain_score_is_unprocessable() {
+        ResponseEntity<JsonNode> response = postPlan("""
+                {
+                  "source_interview_id": "iv-missing-score",
+                  "position": "Agent",
+                  "interview_type": "tech",
+                  "report_summary": {
+                    "overall": 3.0,
+                    "weak_domains": [{"domain": "rag", "advice": "补检索"}]
+                  }
+                }
+                """, "iv-missing-score");
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(response.getBody().get("code").asText()).isEqualTo("VALIDATION_ERROR");
+    }
+
+    @Test
+    void missing_overall_is_unprocessable() {
+        ResponseEntity<JsonNode> response = postPlan("""
+                {
+                  "source_interview_id": "iv-missing-overall",
+                  "position": "Agent",
+                  "interview_type": "tech",
+                  "report_summary": {
+                    "weak_domains": [{"domain": "rag", "score": 2.0}]
+                  }
+                }
+                """, "iv-missing-overall");
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(response.getBody().get("code").asText()).isEqualTo("VALIDATION_ERROR");
+    }
+
+    @Test
+    void huge_page_is_bad_request_not_overflow_503() {
+        ResponseEntity<JsonNode> response = get(USER, "/api/v1/learning/plans?page=2147483647");
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
     void idempotency_key_must_equal_source_interview_id() {
         ResponseEntity<JsonNode> response = postPlan(planBody("目标"), "other-key");
 
@@ -295,6 +356,46 @@ class PlanApiIntegrationTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(response.getBody().get("code").asText()).isEqualTo("FORBIDDEN");
         assertThat(response.getBody().get("request_id").asText()).isNotBlank();
+    }
+
+    @Test
+    void framework_method_not_supported_returns_405() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.put("/api/v1/learning/plans")
+                        .header("X-Service-Token", SERVICE_TOKEN)
+                        .header("X-User-Id", USER))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.code").value("METHOD_NOT_ALLOWED"));
+    }
+
+    @Test
+    void framework_media_type_not_supported_returns_415() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.post("/api/v1/learning/plans")
+                        .header("X-Service-Token", SERVICE_TOKEN)
+                        .header("X-User-Id", USER)
+                        .header("Idempotency-Key", "iv-media-type")
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("not-json"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.code").value("UNSUPPORTED_MEDIA_TYPE"));
+    }
+
+    @Test
+    void framework_not_acceptable_returns_406() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/v1/learning/plans")
+                        .header("X-Service-Token", SERVICE_TOKEN)
+                        .header("X-User-Id", USER)
+                        .accept(MediaType.APPLICATION_XML))
+                // 客户端明确拒绝 JSON：406 即可，响应体无法再写成 JSON 信封
+                .andExpect(status().isNotAcceptable());
+    }
+
+    @Test
+    void framework_unknown_path_returns_404() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.get("/api/v1/learning/nope")
+                        .header("X-Service-Token", SERVICE_TOKEN)
+                        .header("X-User-Id", USER))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
     }
 
     @Test

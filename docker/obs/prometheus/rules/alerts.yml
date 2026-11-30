@@ -22,8 +22,9 @@ groups:
       - alert: HighLatencyP95
         # 低流量时 p95 由少量冷启动请求决定（重启后几个慢请求即可顶满 5 分钟窗口），
         # 加最低请求速率门槛（2 req/s = 5 分钟 600 次）；J7 压测量级远高于此。
-        expr: job:http_latency_p95:5m{job="business"} > 0.1
-              and sum(rate(http_server_requests_seconds_count{job="business",uri!~"/actuator/.*"}[5m])) > 2
+        expr: (job:http_latency_p95:5m{job="business"} > 0.1)
+              and on(job)
+              (sum by (job) (rate(http_server_requests_seconds_count{job="business",uri!~"/actuator/.*"}[5m])) > 2)
         for: 5m
         labels:
           severity: warning
@@ -59,6 +60,16 @@ groups:
         annotations:
           summary: "Redis 不可达（缓存/锁可能降级）"
           runbook: "docs/ops/可观测与运维.md#redisdown"
+
+      - alert: PostgresDown
+        # exporter 自己活着（up=1）但连不上 PG 时必须靠 pg_up；否则主库故障完全静默。
+        expr: pg_up{job="postgres"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL 不可达（业务库或 checkpoint 库）"
+          runbook: "docs/ops/可观测与运维.md#postgresdown"
 
       - alert: ReplicationLagHigh
         expr: max(marda_pg_replication_lag_seconds) > 10

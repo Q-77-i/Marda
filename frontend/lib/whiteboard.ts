@@ -26,6 +26,19 @@ export type SavedWhiteboardScene = {
   files: Record<string, unknown>;
 };
 
+/** 白板场景按场次存的键；删除场次时也要清，避免场景（含 files）永久残留。 */
+export function whiteboardStorageKey(interviewId: string): string {
+  return `marda.whiteboard.${interviewId}`;
+}
+
+export function clearSavedWhiteboardScene(interviewId: string): void {
+  try {
+    globalThis.localStorage?.removeItem(whiteboardStorageKey(interviewId));
+  } catch {
+    // 隐私模式/存储不可用：没有可清的东西
+  }
+}
+
 /**
  * 解析 localStorage 里的白板场景（纯函数，便于 vitest）。
  * 格式坏/版本不对/没有 elements → 返回 null（画布按空白开始，不炸工作台）。

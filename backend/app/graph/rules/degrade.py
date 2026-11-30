@@ -22,6 +22,7 @@ UNSCORED = "评分服务不可用，未评分的题目不计入能力评估"
 REPORT_MODEL_FALLBACK = "报告模型（v4-pro）不可用，已降级为标准模型生成"
 REPORT_FALLBACK = "报告文字服务不可用，已输出确定性内容（分数与逐题记录不受影响）"
 PROFILE_SKIPPED = "自我介绍提炼服务不可用，已跳过（不影响出题与评分）"
+FOLLOWUP_SKIPPED = "追问文案服务不可用，已改用固定追问"
 
 
 def mark(state: InterviewState, reason: str) -> None:

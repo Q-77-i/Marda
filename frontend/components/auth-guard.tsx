@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { getToken } from "@/lib/session";
+import { getToken, TOKEN_STORAGE_KEY } from "@/lib/session";
 
 /**
  * 客户端登录守卫：无 token 跳登录页（FR-23）。
@@ -22,6 +22,18 @@ export function AuthGuard({ children }: { children: ReactNode }) {
       return;
     }
     router.replace("/login");
+  }, [router]);
+
+  /* 同浏览器其他标签页登出：本标签也必须收起受保护内容，不能继续展示 A 的数据。 */
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === TOKEN_STORAGE_KEY && !event.newValue) {
+        setAuthed(false);
+        router.replace("/login");
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, [router]);
 
   if (!authed) {

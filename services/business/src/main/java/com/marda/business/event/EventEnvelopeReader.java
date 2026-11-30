@@ -43,7 +43,9 @@ public class EventEnvelopeReader {
         if (envelope.version() != 1) {
             throw new NonRetryableEventException("不支持的事件版本：" + envelope.version());
         }
-        if (envelope.payload() == null) {
+        if (envelope.payload() == null || envelope.payload().isNull()) {
+            // Jackson 对 `"payload": null` 给的是 NullNode（不是 Java null）：
+            // 只查 Java null 会让消费者拿到 null payload，随后 NPE 重试 5 次。
             throw new NonRetryableEventException("事件缺少 payload");
         }
         UUID eventId;
