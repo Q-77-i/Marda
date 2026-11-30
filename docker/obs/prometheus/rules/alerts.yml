@@ -20,12 +20,15 @@ groups:
           runbook: "docs/ops/可观测与运维.md#higherrorrate"
 
       - alert: HighLatencyP95
+        # 低流量时 p95 由少量冷启动请求决定（重启后几个慢请求即可顶满 5 分钟窗口），
+        # 加最低请求速率门槛（2 req/s = 5 分钟 600 次）；J7 压测量级远高于此。
         expr: job:http_latency_p95:5m{job="business"} > 0.1
+              and sum(rate(http_server_requests_seconds_count{job="business",uri!~"/actuator/.*"}[5m])) > 2
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "业务 API p95 超过 100ms"
+          summary: "业务 API p95 超过 100ms（有流量时）"
           runbook: "docs/ops/可观测与运维.md#highlatencyp95"
 
       - alert: KafkaConsumerLagHigh
@@ -67,12 +70,15 @@ groups:
           runbook: "docs/ops/可观测与运维.md#replicationlaghigh"
 
       - alert: CacheHitRatioLow
+        # 低流量/空闲时比率天然接近 0（一次 MISS 就够），必须加最低请求速率门槛，
+        # 否则演示环境没有流量也会 10 分钟后告警。0.01 req/s ≈ 5 分钟 3 次请求。
         expr: marda:cache_hit_ratio:5m < 0.8
+              and sum(rate(cache_requests_total{job="business"}[5m])) > 0.01
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "缓存命中率低于 80%"
+          summary: "缓存命中率低于 80%（有流量时）"
           runbook: "docs/ops/可观测与运维.md#cachehitratiolow"
 
       - alert: LlmQueueHigh
