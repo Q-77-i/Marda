@@ -42,11 +42,16 @@ class CoordinationUnavailable(Exception):
 
 @dataclass(frozen=True)
 class SlotLease:
-    """一个已占用的 LLM 槽位凭证。release 必须带它（防止误释放别人的槽）。"""
+    """一个已占用的 LLM 槽位凭证。release 必须带它（防止误释放别人的槽）。
+
+    backend 标记租约来自哪个实现：Redis 故障时 RedisCoordinator 会回退到
+    MemoryCoordinator，释放必须原路返回，不能拿 fallback 的 slot 去删 Redis 键。
+    """
 
     tier: str
     token: str
     slot: str
+    backend: str = "redis"
 
 
 class Coordinator(Protocol):
@@ -61,10 +66,11 @@ class Coordinator(Protocol):
         ...
 
     async def renew_session(self, interview_id: str, token: str) -> bool:
-        """续租会话锁；token 不匹配 / 后端异常返回 False（不抛）。
+        """续租会话锁；token 不匹配返回 False，后端异常抛 CoordinationUnavailable。
 
-        活跃 SSE 流靠心跳调用它：TTL 只负责「进程崩溃后的兜底释放」，
-        正常一轮再长也不该因为 TTL 到期被第二个请求抢锁。
+        两者必须分开：心跳把 False 当「锁已被接管」并停止续租，若 Redis 抖动也
+        返回 False，一次瞬时错误就会让锁在 TTL 后失效、第二个请求 resume 同一
+        thread。异常交给心跳层继续重试。
         """
         ...
 
@@ -155,7 +161,9 @@ class MemoryCoordinator:
                 if value is None:
                     token = uuid.uuid4().hex
                     slots[index] = token
-                    return SlotLease(tier=tier, token=token, slot=str(index))
+                    return SlotLease(
+                        tier=tier, token=token, slot=str(index), backend="memory"
+                    )
         # 全满：有界等待（和进程内闸门同语义），不无限排队
         while time.monotonic() < deadline:
             await asyncio.sleep(0.05)
@@ -165,7 +173,9 @@ class MemoryCoordinator:
                     if value is None:
                         token = uuid.uuid4().hex
                         slots[index] = token
-                        return SlotLease(tier=tier, token=token, slot=str(index))
+                        return SlotLease(
+                            tier=tier, token=token, slot=str(index), backend="memory"
+                        )
         return None
 
     async def release_slot(self, lease: SlotLease) -> None:
@@ -232,6 +242,7 @@ class RedisCoordinator:
         self,
         client,
         *,
+        lock_client=None,
         session_ttl_s: int = 30,
         slot_lease_s: int = 120,
         slots: dict[str, int] | None = None,
@@ -240,6 +251,11 @@ class RedisCoordinator:
         wait_timeout_ms: int = 100,
     ) -> None:
         self._client = client
+        # 锁操作独立走一个连接池（from_settings 用 max_connections=1）：
+        # redis-py 每条命令都会从池里取连接，WAIT 必须与 SET 在同一条物理连接上
+        # 才有复制语义；共用大池时 WAIT 可能落在另一条连接上，Sentinel 的
+        # 「锁已复制到 N 个副本」保证就是假的。
+        self._lock_client = lock_client or client
         self._session_ttl_s = session_ttl_s
         self._slot_lease_s = slot_lease_s
         self._slots = slots or {"flash": 16, "pro": 4}
@@ -255,8 +271,16 @@ class RedisCoordinator:
         client = make_redis_client(
             settings, url=settings.redis_url, decode_responses=False
         )
+        # 锁专用客户端：池大小 1，保证 SET NX 与 WAIT 落在同一条连接上。
+        lock_client = make_redis_client(
+            settings,
+            url=settings.redis_url,
+            decode_responses=False,
+            max_connections=1,
+        )
         return cls(
             client,
+            lock_client=lock_client,
             session_ttl_s=settings.interview_lock_ttl_s,
             slot_lease_s=settings.llm_slot_lease_s,
             slots={
@@ -273,7 +297,7 @@ class RedisCoordinator:
         key = f"interview:{interview_id}:lock"
         token = uuid.uuid4().hex
         try:
-            ok = await self._client.set(
+            ok = await self._lock_client.set(
                 key, token, nx=True, ex=self._session_ttl_s
             )
         except Exception as exc:  # noqa: BLE001 —— 任何 Redis 故障都 fail closed
@@ -285,7 +309,7 @@ class RedisCoordinator:
             # N 个从库确认：之后任意被提升的副本都带着锁。确认不足 → fail closed，
             # 宁可 503 也不能在切换窗口里出现两个 worker 同跑一场。
             try:
-                acked = await self._client.execute_command(
+                acked = await self._lock_client.execute_command(
                     "WAIT", self._replica_acks, self._wait_timeout_ms
                 )
             except Exception as exc:  # noqa: BLE001
@@ -301,26 +325,26 @@ class RedisCoordinator:
     async def release_session(self, interview_id: str, token: str) -> None:
         key = f"interview:{interview_id}:lock"
         try:
-            await self._client.eval(_RELEASE_LUA, 1, key, token)
+            await self._lock_client.eval(_RELEASE_LUA, 1, key, token)
         except Exception as exc:  # noqa: BLE001 —— 释放失败不阻断业务（锁会 TTL 过期）
             logger.warning("释放会话锁失败（将等 TTL 过期）：%s", exc)
 
     async def renew_session(self, interview_id: str, token: str) -> bool:
         key = f"interview:{interview_id}:lock"
         try:
-            renewed = await self._client.eval(
+            renewed = await self._lock_client.eval(
                 _RENEW_LUA, 1, key, token, self._session_ttl_s * 1000
             )
-        except Exception as exc:  # noqa: BLE001 —— 续租失败不打断面试（TTL 兜底）
-            logger.warning("会话锁续租失败（将等 TTL 过期）：%s", exc)
-            return False
+        except Exception as exc:  # noqa: BLE001 —— 区分「抖动」与「丢锁」：抛给心跳继续重试
+            logger.warning("会话锁续租失败（继续重试）：%s", exc)
+            raise CoordinationUnavailable(f"会话锁续租失败：{exc}") from exc
         if not renewed:
             return False
         if self._replica_acks > 0:
             # 续租的复制确认失败只告警：流已经在跑，不能因为复制抖动把面试打断；
             # 取锁时的 WAIT 已经保证「切换前在任意副本上都有这把锁」。
             try:
-                acked = await self._client.execute_command(
+                acked = await self._lock_client.execute_command(
                     "WAIT", self._replica_acks, self._wait_timeout_ms
                 )
                 if int(acked) < self._replica_acks:
@@ -373,6 +397,10 @@ class RedisCoordinator:
         return None
 
     async def release_slot(self, lease: SlotLease) -> None:
+        if lease.backend == "memory":
+            # Redis 故障时 acquire 回退到进程内槽：释放必须原路返回。
+            await self._fallback.release_slot(lease)
+            return
         key = f"llm:{lease.tier}:slot:{lease.slot}"
         try:
             await self._client.eval(_RELEASE_LUA, 1, key, lease.token)

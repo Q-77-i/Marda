@@ -7,6 +7,7 @@ import asyncio
 import pytest
 
 from app.api.interviews import _heartbeat_loop, _with_session_release
+from app.coordination import CoordinationUnavailable
 
 
 class _FakeService:
@@ -32,6 +33,25 @@ async def _stream(*values: str, delay_s: float = 0.0):
 
 async def test_心跳按间隔续租直到流结束():
     service = _FakeService()
+    task = asyncio.create_task(_heartbeat_loop(service, "iv-1", "tok", 0.01))
+    await asyncio.sleep(0.045)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert service.renewed >= 2
+
+
+async def test_续租异常时心跳继续尝试():
+    """Redis 抖动（异常）不是丢锁（False）：心跳必须继续，不能永久停。"""
+
+    class _FlakyService(_FakeService):
+        async def renew_session(self, interview_id: str, token: str) -> bool:
+            self.renewed += 1
+            if self.renewed == 1:
+                raise CoordinationUnavailable("redis blip")
+            return True
+
+    service = _FlakyService()
     task = asyncio.create_task(_heartbeat_loop(service, "iv-1", "tok", 0.01))
     await asyncio.sleep(0.045)
     task.cancel()

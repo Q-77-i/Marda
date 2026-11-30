@@ -35,7 +35,7 @@ public class LearningPlanRepository {
         this.jdbc = jdbc;
     }
 
-    /** 返回 1 = 本次插入；0 = source_interview_id 已存在（并发安全的先查后插替代）。 */
+    /** 返回 1 = 本次插入；0 = 同一用户的 source_interview_id 已存在。 */
     public int insertPlanIfAbsent(LearningPlan plan) {
         return jdbc.sql("""
                 INSERT INTO learning_plan
@@ -44,7 +44,7 @@ public class LearningPlanRepository {
                 VALUES
                     (:id, :userId, :sourceInterviewId, :goal, :status, :version,
                      :idempotencyKey, :requestHash, :createdAt, :updatedAt)
-                ON CONFLICT (source_interview_id) DO NOTHING
+                ON CONFLICT (user_id, source_interview_id) DO NOTHING
                 """)
                 .param("id", plan.id())
                 .param("userId", plan.userId())
@@ -59,13 +59,15 @@ public class LearningPlanRepository {
                 .update();
     }
 
-    public Optional<LearningPlan> findBySourceInterviewId(String sourceInterviewId) {
+    public Optional<LearningPlan> findByUserIdAndSourceInterviewId(
+            String userId, String sourceInterviewId) {
         return jdbc.sql("""
                 SELECT id, user_id, source_interview_id, goal, status, version,
                        idempotency_key, request_hash, created_at, updated_at
                 FROM learning_plan
-                WHERE source_interview_id = :sourceInterviewId
+                WHERE user_id = :userId AND source_interview_id = :sourceInterviewId
                 """)
+                .param("userId", userId)
                 .param("sourceInterviewId", sourceInterviewId)
                 .query(PLAN_ROW)
                 .optional();
@@ -114,6 +116,21 @@ public class LearningPlanRepository {
             spec = spec.param("status", status.apiValue());
         }
         return spec.query(Long.class).single();
+    }
+
+    /**
+     * 串行化同一计划的跨任务并发完成：先锁计划行，再更新任务。
+     *
+     * <p>READ COMMITTED 下，两个事务各自 update 不同任务后再跑
+     * {@link #completePlanIfAllTasksTerminal}，双方的 NOT EXISTS 都看不到对方
+     * 未提交的终态，可能都匹配 0 行，计划永久停在 active。这里先取计划行的
+     * FOR UPDATE，第二个事务会等第一个提交后再判定。
+     */
+    public void lockPlan(UUID planId) {
+        jdbc.sql("SELECT id::text FROM learning_plan WHERE id = :planId FOR UPDATE")
+                .param("planId", planId)
+                .query(String.class)
+                .single();
     }
 
     /** 原子完成：只有计划仍 active 且不再有非终态任务时才更新。 */

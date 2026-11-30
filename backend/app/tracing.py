@@ -18,8 +18,63 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 _configured = False
+
+# 会话 JWT / 票据可能出现在 WS 的 query 里（浏览器 WebSocket 不能带 Authorization 头）。
+# OTel ASGI middleware 会把 query 拼进 http.url / http.target / url.query；默认的
+# redact_url 只处理 AWS/Signature 四类参数，不含 token。这里在导出前统一打码。
+SENSITIVE_QUERY_KEYS = frozenset({
+    "token", "access_token", "id_token", "refresh_token", "jwt", "ticket",
+})
+REDACTED = "[REDACTED]"
+
+
+def redact_query(query: str) -> str:
+    """把 query 里的敏感参数值替换成 [REDACTED]；没有敏感参数时原样返回。"""
+    if not query:
+        return query
+    pairs = parse_qsl(query, keep_blank_values=True)
+    changed = False
+    redacted: list[tuple[str, str]] = []
+    for key, value in pairs:
+        if key.lower() in SENSITIVE_QUERY_KEYS:
+            redacted.append((key, REDACTED))
+            changed = True
+        else:
+            redacted.append((key, value))
+    return urlencode(redacted, doseq=True) if changed else query
+
+
+def redact_url(value: str) -> str:
+    """抹掉 URL/路径中的敏感 query 参数；不改变其他部分。"""
+    parts = urlsplit(value)
+    if not parts.query:
+        return value
+    query = redact_query(parts.query)
+    if query == parts.query:
+        return value
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+
+
+def redact_span_url_attributes(span) -> None:
+    """导出前清洗 span 上的 URL / 认证头属性（SpanProcessor.on_start 调用）。"""
+    attributes = getattr(span, "attributes", None) or {}
+    for key in ("http.url", "url.full", "http.target"):
+        value = attributes.get(key)
+        if isinstance(value, str):
+            span.set_attribute(key, redact_url(value))
+    value = attributes.get("url.query")
+    if isinstance(value, str):
+        span.set_attribute("url.query", redact_query(value))
+    # 若部署开启 header capture，Authorization/Cookie 同样不能进 trace。
+    for key in list(attributes):
+        lower = key.lower()
+        if lower.startswith("http.request.header.") and (
+            "authorization" in lower or "cookie" in lower or "token" in lower
+        ):
+            span.set_attribute(key, REDACTED)
 
 
 def enabled() -> bool:
@@ -49,6 +104,23 @@ def configure(app) -> bool:
     endpoint = os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"].rstrip("/")
     if not endpoint.endswith("/v1/traces"):
         endpoint += "/v1/traces"
+    # 先清洗 URL 属性，再交给批量导出器；ASR 的 JWT 在 query 里，不能进 Jaeger。
+    from opentelemetry.sdk.trace import SpanProcessor
+
+    class _RedactUrlProcessor(SpanProcessor):
+        def on_start(self, span, parent_context=None):
+            redact_span_url_attributes(span)
+
+        def on_end(self, span):
+            pass
+
+        def shutdown(self):
+            pass
+
+        def force_flush(self, timeout_millis=30_000):
+            return True
+
+    provider.add_span_processor(_RedactUrlProcessor())
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint)))
     trace.set_tracer_provider(provider)
 

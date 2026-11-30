@@ -69,6 +69,7 @@ export function CandidateTile({
   starting,
   onToggle,
   remembered = false,
+  disabled = false,
   className,
 }: {
   stream: MediaStream | null;
@@ -77,6 +78,8 @@ export function CandidateTile({
   onToggle: () => void;
   /** 上次开过摄像头：只把按钮文案改成「恢复摄像头」，不自动取流 */
   remembered?: boolean;
+  /** 只读回放 / 已结束场次：入口保留但不允许再开 */
+  disabled?: boolean;
   className?: string;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -115,14 +118,20 @@ export function CandidateTile({
           <VideoOff className="size-5 text-room-faint" strokeWidth={1.6} />
           <span className="text-[9.5px] text-room-muted">本机画面未开启</span>
           {supported ? (
-            <button
-              type="button"
-              onClick={onToggle}
-              disabled={starting}
-              className="text-[9.5px] text-room-accent underline underline-offset-2 hover:text-room-ink disabled:opacity-50"
-            >
-              {starting ? "连接中…" : remembered ? "恢复摄像头" : "开启摄像头"}
-            </button>
+            disabled ? (
+              <span className="text-center text-[9px] leading-tight text-room-faint">
+                回放/已结束场次不可开启
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={onToggle}
+                disabled={starting}
+                className="text-[9.5px] text-room-accent underline underline-offset-2 hover:text-room-ink disabled:opacity-50"
+              >
+                {starting ? "连接中…" : remembered ? "恢复摄像头" : "开启摄像头"}
+              </button>
+            )
           ) : (
             <span className="text-center text-[9px] leading-tight text-room-faint">
               当前浏览器不支持摄像头
@@ -146,6 +155,7 @@ export function StageCard({
   starting,
   onToggle,
   remembered = false,
+  cameraDisabled = false,
 }: {
   chip: string;
   speaking?: boolean;
@@ -154,6 +164,7 @@ export function StageCard({
   starting: boolean;
   onToggle: () => void;
   remembered?: boolean;
+  cameraDisabled?: boolean;
 }) {
   return (
     <div className="px-4 pt-3 md:px-6">
@@ -169,6 +180,7 @@ export function StageCard({
             starting={starting}
             onToggle={onToggle}
             remembered={remembered}
+            disabled={cameraDisabled}
             className="flex-1"
           />
         </div>

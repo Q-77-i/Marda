@@ -82,6 +82,22 @@ class GatewayIntegrationTest {
     }
 
     @Test
+    void jwt_without_exp_is_rejected() {
+        webTestClient.get().uri("/api/v1/learning/plans")
+                .header("Authorization", "Bearer " + TestJwt.tokenWithoutExpiry("u_no_exp"))
+                .exchange()
+                .expectStatus().isUnauthorized();
+    }
+
+    @Test
+    void jwt_without_subject_is_rejected() {
+        webTestClient.get().uri("/api/v1/learning/plans")
+                .header("Authorization", "Bearer " + TestJwt.tokenWithoutSubject())
+                .exchange()
+                .expectStatus().isUnauthorized();
+    }
+
+    @Test
     void valid_jwt_forwards_authenticated_user_header() throws Exception {
         DOWNSTREAM.enqueue(new MockResponse()
                 .setResponseCode(200)

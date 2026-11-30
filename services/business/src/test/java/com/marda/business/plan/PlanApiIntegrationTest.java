@@ -218,6 +218,48 @@ class PlanApiIntegrationTest {
     }
 
     @Test
+    void different_users_can_share_source_interview_id_without_leaking() {
+        String body = planBody("iv-shared", "目标");
+        ResponseEntity<JsonNode> a = postPlanAs(USER, body, "iv-shared");
+        ResponseEntity<JsonNode> b = postPlanAs("u2", body, "iv-shared");
+
+        assertThat(a.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(b.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(a.getBody().get("user_id").asText()).isEqualTo(USER);
+        assertThat(b.getBody().get("user_id").asText()).isEqualTo("u2");
+        assertThat(a.getBody().get("id").asText())
+                .isNotEqualTo(b.getBody().get("id").asText());
+
+        // 归属边界仍然生效：B 读不到 A 的计划。
+        ResponseEntity<JsonNode> cross = get(
+                "u2", "/api/v1/learning/plans/" + a.getBody().get("id").asText());
+        assertThat(cross.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void another_users_skip_does_not_block_my_plan() {
+        // B 用同一个 interview_id 写一条 behavioral skip（自己的审计行）。
+        ResponseEntity<JsonNode> skipped = postPlanAs("u2", """
+                {
+                  "source_interview_id": "iv-shared-skip",
+                  "position": "Agent",
+                  "interview_type": "behavioral",
+                  "report_summary": {
+                    "overall": 3.0,
+                    "weak_domains": [{"domain": "communication", "score": 2.0}]
+                  }
+                }
+                """, "iv-shared-skip");
+        assertThat(skipped.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+
+        // A 的真实事件/公开请求不能被 B 的 skip 短路。
+        ResponseEntity<JsonNode> mine = postPlanAs(
+                USER, planBody("iv-shared-skip", "目标"), "iv-shared-skip");
+        assertThat(mine.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(mine.getBody().get("user_id").asText()).isEqualTo(USER);
+    }
+
+    @Test
     void idempotency_key_must_equal_source_interview_id() {
         ResponseEntity<JsonNode> response = postPlan(planBody("目标"), "other-key");
 
@@ -592,9 +634,13 @@ class PlanApiIntegrationTest {
     }
 
     private ResponseEntity<JsonNode> postPlan(String body, String headerKey) {
+        return postPlanAs(USER, body, headerKey);
+    }
+
+    private ResponseEntity<JsonNode> postPlanAs(String user, String body, String headerKey) {
         HttpHeaders headers = jsonHeaders();
         headers.set("X-Service-Token", SERVICE_TOKEN);
-        headers.set("X-User-Id", USER);
+        headers.set("X-User-Id", user);
         headers.set("Idempotency-Key", headerKey);
         return rest.exchange(
                 "/api/v1/learning/plans", HttpMethod.POST,

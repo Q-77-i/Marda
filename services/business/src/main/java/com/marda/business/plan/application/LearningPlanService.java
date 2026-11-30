@@ -106,7 +106,8 @@ public class LearningPlanService {
         }
 
         Optional<LearningPlanSkip> existingSkip =
-                skips.findBySourceInterviewId(input.sourceInterviewId());
+                skips.findByUserIdAndSourceInterviewId(
+                        input.userId(), input.sourceInterviewId());
         if (existingSkip.isPresent()) {
             return CreatePlanResult.skipped(existingSkip.get().reason());
         }
@@ -135,7 +136,8 @@ public class LearningPlanService {
 
         int inserted = plans.insertPlanIfAbsent(plan);
         if (inserted == 0) {
-            LearningPlan existing = plans.findBySourceInterviewId(input.sourceInterviewId())
+            LearningPlan existing = plans.findByUserIdAndSourceInterviewId(
+                            input.userId(), input.sourceInterviewId())
                     .orElseThrow(() -> new IllegalStateException("计划插入冲突但读不到现有行"));
             if (internal || existing.requestHash().equals(requestHash)) {
                 return CreatePlanResult.existing(new PlanView(
@@ -270,6 +272,9 @@ public class LearningPlanService {
             return task;
         }
 
+        // 同一计划的跨任务完成必须串行：否则两个事务的 NOT EXISTS 都看不到
+        // 对方未提交的终态，计划会永久停在 active（READ COMMITTED 写偏斜）。
+        plans.lockPlan(task.planId());
         Instant now = clock.instant();
         int updated = tasks.updateTask(task.id(), command.version(), targetStatus, targetDueAt, now);
         if (updated == 0) {

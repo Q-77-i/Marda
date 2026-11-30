@@ -300,11 +300,14 @@ export async function sendMessage(
   images: string[] = [],
   /** 语音指标（M16）：本稿的原始计数；纯手打消息不传 */
   speech?: SpeechCounters | null,
+  /** 离开面试间时中断流：不中断的话 SSE 与 TTS 会在别的页面继续跑 */
+  signal?: AbortSignal,
 ): Promise<void> {
   await postSSE(
     `/api/interviews/${interviewId}/messages`,
     messageBody(content, images, speech),
     onEvent,
+    signal,
   );
 }
 

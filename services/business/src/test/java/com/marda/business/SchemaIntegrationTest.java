@@ -52,10 +52,18 @@ class SchemaIntegrationTest {
             assertThat(columnNames(connection, "notification")).contains("sent_at");
 
             UUID planId = UUID.randomUUID();
-            insertPlan(connection, planId, "iv-1");
-            assertThatThrownBy(() -> insertPlan(connection, UUID.randomUUID(), "iv-1"))
+            insertPlan(connection, planId, "u1", "iv-1");
+            // 同一用户同一场次仍然唯一；不同用户互不影响（归属按 user 收敛）。
+            insertPlan(connection, UUID.randomUUID(), "u2", "iv-1");
+            assertThatThrownBy(() -> insertPlan(connection, UUID.randomUUID(), "u1", "iv-1"))
                     .isInstanceOf(SQLException.class)
-                    .hasMessageContaining("uq_learning_plan_source_interview");
+                    .hasMessageContaining("uq_learning_plan_user_source_interview");
+
+            insertSkip(connection, UUID.randomUUID(), "u1", "iv-skip");
+            insertSkip(connection, UUID.randomUUID(), "u2", "iv-skip");
+            assertThatThrownBy(() -> insertSkip(connection, UUID.randomUUID(), "u1", "iv-skip"))
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageContaining("uq_learning_plan_skip_user_source_interview");
 
             assertThatThrownBy(() -> insertTask(connection, planId, 0))
                     .isInstanceOf(SQLException.class)
@@ -95,7 +103,8 @@ class SchemaIntegrationTest {
         return names;
     }
 
-    private static void insertPlan(Connection connection, UUID id, String sourceInterviewId)
+    private static void insertPlan(
+            Connection connection, UUID id, String userId, String sourceInterviewId)
             throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement("""
                 INSERT INTO learning_plan
@@ -105,7 +114,7 @@ class SchemaIntegrationTest {
                 """)) {
             Timestamp now = Timestamp.from(Instant.parse("2026-11-11T00:00:00Z"));
             statement.setObject(1, id);
-            statement.setString(2, "u1");
+            statement.setString(2, userId);
             statement.setString(3, sourceInterviewId);
             statement.setString(4, "goal");
             statement.setString(5, "active");
@@ -114,6 +123,23 @@ class SchemaIntegrationTest {
             statement.setString(8, "hash");
             statement.setTimestamp(9, now);
             statement.setTimestamp(10, now);
+            statement.executeUpdate();
+        }
+    }
+
+    private static void insertSkip(
+            Connection connection, UUID id, String userId, String sourceInterviewId)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("""
+                INSERT INTO learning_plan_skip
+                    (id, user_id, source_interview_id, reason, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """)) {
+            statement.setObject(1, id);
+            statement.setString(2, userId);
+            statement.setString(3, sourceInterviewId);
+            statement.setString(4, "NO_WEAK_DOMAINS");
+            statement.setTimestamp(5, Timestamp.from(Instant.parse("2026-11-11T00:00:00Z")));
             statement.executeUpdate();
         }
     }

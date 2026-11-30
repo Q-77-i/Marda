@@ -15,6 +15,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from check_redline import NGRAM, _ngrams, build_bank_ngrams, cjk_skeleton, scan
 
 
@@ -60,6 +62,21 @@ def test_命中要合并成一段而不是十个窗口(tmp_path):
     hits = scan([target], bank)
 
     assert len(hits) == 1 and hits[0][1] == "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Notes.java", "schema.sql", "pom.xml", "app.mjs", "app.conf", "build.properties"],
+)
+def test_受检后缀覆盖代码与配置文件(tmp_path, name):
+    """红线覆盖派生文本：粘进 Java/SQL/MJS/XML 注释同样要查得出来。"""
+    bank = set(_ngrams("甲乙丙丁戊己庚辛壬癸子丑"))
+    target = tmp_path / name
+    target.write_text("// 甲乙丙丁戊己庚辛壬癸子丑\n", encoding="utf-8")
+
+    hits = scan([target], bank)
+
+    assert len(hits) == 1, f"{name} 没有被红线检查器扫描"
 
 
 def test_无关文本零命中(tmp_path):

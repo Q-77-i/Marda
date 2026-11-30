@@ -131,6 +131,28 @@ async def test_redis取锁要求从库确认_不足则fail_closed():
     assert "interview:iv-wait:lock" not in fake.store, "确认不足时必须把锁删掉"
 
 
+async def test_会话锁走独立连接池():
+    """SET 与 WAIT 必须在同一连接；锁操作走独立的单连接池。
+
+    redis-py 的 execute_command 每次从池里取连接。高并发下 WAIT 若落在
+    另一条连接上，只能证明那条连接自己的写偏移——Sentinel 切换的复制
+    保证就是假的。
+    """
+    main = _FakeRedis()
+    lock = _FakeRedis()
+    coordinator = RedisCoordinator(
+        main, lock_client=lock, slots={"flash": 1, "pro": 1}
+    )
+    token = await coordinator.acquire_session("iv-lock")
+    assert token
+    assert "interview:iv-lock:lock" in lock.store
+    assert "interview:iv-lock:lock" not in main.store
+
+    assert await coordinator.renew_session("iv-lock", token) is True
+    await coordinator.release_session("iv-lock", token)
+    assert "interview:iv-lock:lock" not in lock.store
+
+
 async def test_redis取锁从库确认足够时成功():
     fake = _FakeRedis(wait_ack=2)
     coordinator = RedisCoordinator(
@@ -139,6 +161,23 @@ async def test_redis取锁从库确认足够时成功():
     token = await coordinator.acquire_session("iv-wait-ok")
     assert token
     assert await coordinator.renew_session("iv-wait-ok", token) is True
+
+
+async def test_续租遇Redis异常不能伪装成token失效():
+    """心跳按 False 判「锁已被接管」；Redis 抖动绝不能走这个分支。
+
+    否则一次瞬时错误会让心跳永久停止，锁 TTL 到期后第二个请求可以 resume
+    同一条 thread。后端异常必须抛给心跳层，由它继续重试。
+    """
+    class _FlakyRedis(_FakeRedis):
+        async def eval(self, *args, **kwargs):
+            raise ConnectionError("redis blip")
+
+    coordinator = RedisCoordinator(_FlakyRedis(), slots={"flash": 1, "pro": 1})
+    token = await coordinator.acquire_session("iv-blip")
+    assert token
+    with pytest.raises(CoordinationUnavailable):
+        await coordinator.renew_session("iv-blip", token)
 
 
 async def test_redis挂掉时限流fail_open():
@@ -152,6 +191,24 @@ async def test_redis挂掉时LLM槽回退进程内():
     broken = RedisCoordinator(_BrokenRedis(), slots={"flash": 1, "pro": 1})
     lease = await broken.acquire_slot("flash", timeout=0.2)
     assert isinstance(lease, SlotLease)
+    assert lease.backend == "memory"
+
+
+async def test_redis回退槽位要原路释放():
+    """fallback lease 必须还给 MemoryCoordinator，不能拿它去删 Redis 的键。
+
+    否则 Redis 每次抖动都会泄漏进程内槽位，累计满后回退路径恒等超时。
+    """
+    broken = RedisCoordinator(
+        _BrokenRedis(),
+        slots={"flash": 1, "pro": 1},
+        fallback=MemoryCoordinator(slots={"flash": 1, "pro": 1}),
+    )
+    first = await broken.acquire_slot("flash", timeout=0.2)
+    assert first is not None
+    await broken.release_slot(first)
+    second = await broken.acquire_slot("flash", timeout=0.2)
+    assert second is not None
 
 
 async def test_redis_tts票据跨worker共享():

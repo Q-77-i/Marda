@@ -50,13 +50,38 @@ def test_sentinel_模式选master并带db(monkeypatch):
         redis_sentinel_master="marda-master",
     )
     client = make_redis_client(
-        settings, url="redis://redis:6379/1", socket_timeout=0.2
+        settings,
+        url="redis://redis:6379/1",
+        socket_timeout=0.2,
+        max_connections=1,
     )
     assert client is not None
     assert calls["nodes"] == [("sentinel-1", 26379), ("sentinel-2", 26379)]
     assert calls["master"] == "marda-master"
     assert calls["master_kwargs"]["db"] == 1
     assert calls["master_kwargs"]["socket_timeout"] == 0.2
+    assert calls["master_kwargs"]["max_connections"] == 1
+
+
+def test_单机模式可限制连接池上限(monkeypatch):
+    """锁客户端用 max_connections=1：SET + WAIT 共用同一条物理连接。"""
+    calls: dict = {}
+
+    class FakeRedis:
+        @classmethod
+        def from_url(cls, url, **kwargs):
+            calls["url"] = url
+            calls["kwargs"] = kwargs
+            return object()
+
+    monkeypatch.setattr("redis.asyncio.Redis", FakeRedis)
+    settings = SimpleNamespace(
+        redis_sentinel_nodes="", redis_sentinel_master="marda-master"
+    )
+    make_redis_client(
+        settings, url="redis://127.0.0.1:6379/0", max_connections=1
+    )
+    assert calls["kwargs"]["max_connections"] == 1
 
 
 async def test_单机模式退回URL():

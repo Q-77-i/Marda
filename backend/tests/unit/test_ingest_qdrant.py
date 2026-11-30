@@ -120,6 +120,22 @@ async def test_嵌入文本走_doc_text(questions):
     assert embedder.texts == ["题干一？\n要点甲\n要点乙", "题干二？"]
 
 
+class _FailingEmbedder:
+    async def embed(self, texts):
+        raise RuntimeError("embedding down")
+
+
+async def test_嵌入失败不删旧集合(questions):
+    """嵌入是重建里最常见的失败点：失败时旧集合必须原样保留，检索不能空窗。"""
+    client = FakeQdrant(existing=["questions"])
+
+    with pytest.raises(RuntimeError, match="embedding down"):
+        await ingest.write_qdrant(questions, None, client=client, embedder=_FailingEmbedder())
+
+    assert client.deleted == []
+    assert client.created is None
+
+
 async def test_向量数不一致报错(questions):
     with pytest.raises(RuntimeError, match="与题目数 2 不一致"):
         await ingest.write_qdrant(questions, None, client=FakeQdrant(), embedder=FakeEmbedder(drop=1))

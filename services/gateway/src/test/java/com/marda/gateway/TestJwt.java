@@ -23,16 +23,30 @@ final class TestJwt {
     }
 
     static String token(String subject) {
+        return encode(JwtClaimsSet.builder()
+                .subject(subject)
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(3600)));
+    }
+
+    /** 签名正确但缺 exp 的 token：网关必须拒绝（Python 侧 require exp。 */
+    static String tokenWithoutExpiry(String subject) {
+        return encode(JwtClaimsSet.builder().subject(subject));
+    }
+
+    /** 签名正确但缺 sub 的 token：网关必须拒绝（不能落到 NPE → 500）。 */
+    static String tokenWithoutSubject() {
+        Instant now = Instant.now();
+        return encode(JwtClaimsSet.builder()
+                .issuedAt(now)
+                .expiresAt(now.plusSeconds(3600)));
+    }
+
+    private static String encode(JwtClaimsSet.Builder claims) {
         SecretKey key = new SecretKeySpec(SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
         JWKSource<SecurityContext> jwkSource = new ImmutableSecret<>(key);
         JwtEncoder encoder = new NimbusJwtEncoder(jwkSource);
-        Instant now = Instant.now();
-        JwtClaimsSet claims = JwtClaimsSet.builder()
-                .subject(subject)
-                .issuedAt(now)
-                .expiresAt(now.plusSeconds(3600))
-                .build();
         JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
-        return encoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
+        return encoder.encode(JwtEncoderParameters.from(header, claims.build())).getTokenValue();
     }
 }

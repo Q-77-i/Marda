@@ -5,6 +5,7 @@ import com.marda.business.plan.domain.PlanDecision;
 import com.marda.business.plan.domain.PlanDraft;
 import com.marda.business.plan.domain.PlanFactory;
 import com.marda.business.plan.domain.TaskDraft;
+import com.marda.business.plan.persistence.LearningPlanRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -20,12 +21,18 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -67,6 +74,12 @@ class PlanTransactionTest {
     @Autowired
     JdbcClient jdbc;
 
+    @Autowired
+    LearningPlanRepository planRepository;
+
+    @Autowired
+    PlatformTransactionManager transactionManager;
+
     @BeforeEach
     void clean() {
         jdbc.sql("TRUNCATE learning_task, learning_plan, notification, learning_plan_skip, business_outbox, processed_event CASCADE")
@@ -93,6 +106,61 @@ class PlanTransactionTest {
                 .isZero();
         assertThat(jdbc.sql("SELECT count(*) FROM business_outbox").query(Long.class).single())
                 .isZero();
+    }
+
+    @Test
+    void plan_row_lock_serializes_concurrent_completion() throws Exception {
+        /* 并发完成两个不同任务时，两个事务各自的 NOT EXISTS 都看不到对方未提交的
+           终态 → 计划可能永久停在 active。updateTask 先锁计划行，第二个事务必须
+           等第一个提交后才能继续；这里直接验证这把行锁。 */
+        UUID planId = UUID.randomUUID();
+        Instant now = Instant.parse("2026-11-11T00:00:00Z");
+        jdbc.sql("""
+                INSERT INTO learning_plan
+                    (id, user_id, source_interview_id, goal, status, version,
+                     idempotency_key, request_hash, created_at, updated_at)
+                VALUES
+                    (:id, 'u1', 'iv-lock', 'goal', 'active', 1,
+                     'iv-lock', 'hash', :now, :now)
+                """)
+                .param("id", planId)
+                .param("now", Timestamp.from(now))
+                .update();
+
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+        CountDownLatch firstLocked = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch secondLocked = new CountDownLatch(1);
+
+        Thread first = new Thread(() -> tx.executeWithoutResult(status -> {
+            planRepository.lockPlan(planId);
+            firstLocked.countDown();
+            await(releaseFirst);
+        }));
+        first.start();
+        assertThat(firstLocked.await(2, TimeUnit.SECONDS)).isTrue();
+
+        Thread second = new Thread(() -> tx.executeWithoutResult(status -> {
+            planRepository.lockPlan(planId);
+            secondLocked.countDown();
+        }));
+        second.start();
+        assertThat(secondLocked.await(300, TimeUnit.MILLISECONDS))
+                .as("第二个事务必须被计划行锁挡住")
+                .isFalse();
+
+        releaseFirst.countDown();
+        assertThat(secondLocked.await(2, TimeUnit.SECONDS)).isTrue();
+        first.join(2000);
+        second.join(2000);
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private ResponseEntity<JsonNode> postPlan() {

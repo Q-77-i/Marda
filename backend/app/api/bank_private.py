@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from pathlib import Path
 from typing import Literal
 
@@ -64,6 +65,19 @@ class QuestionPatch(BaseModel):
         return value
 
 
+def _readonly_error(exc: sqlite3.OperationalError) -> HTTPException | None:
+    """题库被部署成只读资产（HA 的 :ro 挂载）：明确 409，而不是 500。
+
+    这是部署边界，不是用户输入错误；单机形态（可写 SQLite）不受影响。
+    """
+    if "readonly" in str(exc).lower() or "read-only" in str(exc).lower():
+        return HTTPException(
+            status_code=409,
+            detail="当前部署把题库作为只读资产（HA 形态），私有题录入不可用；单机形态可用。",
+        )
+    return None
+
+
 def _require_question(db_path: Path, user_id: str, question_id: str) -> dict:
     """取本人私有题；不存在或非本人一律 404（不泄露存在性）。"""
     item = bank_private.get_question(db_path, user_id=user_id, question_id=question_id)
@@ -105,13 +119,19 @@ async def upload(
     for record in records:  # 域与难度来自表单的批量默认值，导入后仍可逐题改
         record["domain"] = domain
         record["difficulty"] = difficulty
-    result = await asyncio.to_thread(
-        bank_private.insert_questions,
-        db_path,
-        user_id=user["id"],
-        records=records,
-        source_detail=filename,
-    )
+    try:
+        result = await asyncio.to_thread(
+            bank_private.insert_questions,
+            db_path,
+            user_id=user["id"],
+            records=records,
+            source_detail=filename,
+        )
+    except sqlite3.OperationalError as exc:
+        readonly = _readonly_error(exc)
+        if readonly is not None:
+            raise readonly from exc
+        raise
     return {"parsed": len(records) + len(errors), "errors": errors, **result}
 
 
@@ -151,12 +171,18 @@ async def patch_question(
     """编辑字段或归档/恢复本人私有题。"""
     db_path = get_settings().db_path
     _require_question(db_path, user["id"], question_id)
-    await asyncio.to_thread(
-        bank_private.update_question,
-        db_path,
-        user_id=user["id"],
-        question_id=question_id,
-        fields=req.model_dump(exclude_none=True),
-    )
+    try:
+        await asyncio.to_thread(
+            bank_private.update_question,
+            db_path,
+            user_id=user["id"],
+            question_id=question_id,
+            fields=req.model_dump(exclude_none=True),
+        )
+    except sqlite3.OperationalError as exc:
+        readonly = _readonly_error(exc)
+        if readonly is not None:
+            raise readonly from exc
+        raise
     item = _require_question(db_path, user["id"], question_id)
     return (await _attach_sources(db_path, [item]))[0]

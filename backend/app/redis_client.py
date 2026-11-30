@@ -45,6 +45,7 @@ def make_redis_client(
     decode_responses: bool = False,
     socket_timeout: float | None = None,
     socket_connect_timeout: float | None = None,
+    max_connections: int | None = None,
 ) -> Any:
     """按配置返回 Redis 客户端。
 
@@ -59,6 +60,8 @@ def make_redis_client(
             kwargs["socket_timeout"] = socket_timeout
         if socket_connect_timeout is not None:
             kwargs["socket_connect_timeout"] = socket_connect_timeout
+        if max_connections is not None:
+            kwargs["max_connections"] = max_connections
         sentinel = Sentinel(
             parse_sentinel_nodes(settings.redis_sentinel_nodes),
             socket_timeout=socket_timeout,
@@ -77,4 +80,6 @@ def make_redis_client(
         kwargs["socket_timeout"] = socket_timeout
     if socket_connect_timeout is not None:
         kwargs["socket_connect_timeout"] = socket_connect_timeout
+    if max_connections is not None:
+        kwargs["max_connections"] = max_connections
     return Redis.from_url(url, **kwargs)

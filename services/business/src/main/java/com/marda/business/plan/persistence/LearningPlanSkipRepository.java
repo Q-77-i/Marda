@@ -11,7 +11,7 @@ import java.time.OffsetDateTime;
 import java.util.Optional;
 import java.util.UUID;
 
-/** 跳过审计仓储：同一 source_interview_id 只留一条。 */
+/** 跳过审计仓储：同一用户的同一 source_interview_id 只留一条。 */
 @Repository
 public class LearningPlanSkipRepository {
 
@@ -28,12 +28,14 @@ public class LearningPlanSkipRepository {
         this.jdbc = jdbc;
     }
 
-    public Optional<LearningPlanSkip> findBySourceInterviewId(String sourceInterviewId) {
+    public Optional<LearningPlanSkip> findByUserIdAndSourceInterviewId(
+            String userId, String sourceInterviewId) {
         return jdbc.sql("""
                 SELECT id, user_id, source_interview_id, reason, created_at
                 FROM learning_plan_skip
-                WHERE source_interview_id = :sourceInterviewId
+                WHERE user_id = :userId AND source_interview_id = :sourceInterviewId
                 """)
+                .param("userId", userId)
                 .param("sourceInterviewId", sourceInterviewId)
                 .query(SKIP_ROW)
                 .optional();
@@ -45,7 +47,7 @@ public class LearningPlanSkipRepository {
                     (id, user_id, source_interview_id, reason, created_at)
                 VALUES
                     (:id, :userId, :sourceInterviewId, :reason, :createdAt)
-                ON CONFLICT (source_interview_id) DO NOTHING
+                ON CONFLICT (user_id, source_interview_id) DO NOTHING
                 """)
                 .param("id", skip.id())
                 .param("userId", skip.userId())

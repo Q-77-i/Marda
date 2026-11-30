@@ -6,7 +6,11 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
+import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtClaimValidator;
+import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
 import org.springframework.security.web.server.SecurityWebFilterChain;
@@ -14,6 +18,7 @@ import org.springframework.security.web.server.SecurityWebFilterChain;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.util.Objects;
 
 @Configuration
 @EnableWebFluxSecurity
@@ -42,8 +47,17 @@ public class SecurityConfig {
             throw new IllegalStateException("JWT_SECRET must be at least 32 characters");
         }
         SecretKey key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
-        return NimbusReactiveJwtDecoder.withSecretKey(key)
+        NimbusReactiveJwtDecoder decoder = NimbusReactiveJwtDecoder.withSecretKey(key)
                 .macAlgorithm(MacAlgorithm.HS256)
                 .build();
+        // 默认 JwtTimestampValidator 在 exp 缺失时直接跳过校验；与 Python 侧
+        // require=["exp","sub"] 对齐，缺任一 claim 都按 401 拒绝（缺 sub 还会在
+        // UserIdentity 里 NPE → 500，必须先挡在安全层）。
+        OAuth2TokenValidator<Jwt> requireExp = new JwtClaimValidator<>("exp", Objects::nonNull);
+        OAuth2TokenValidator<Jwt> requireSub = new JwtClaimValidator<>(
+                "sub", value -> value instanceof String subject && !subject.isBlank());
+        decoder.setJwtValidator(
+                JwtValidators.createDefaultWithValidators(requireExp, requireSub));
+        return decoder;
     }
 }

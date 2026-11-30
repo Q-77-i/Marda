@@ -107,6 +107,46 @@ async def test_编辑与归档恢复闭环(client, bank_db):
     assert restored.json()["status"] == "enabled"
 
 
+async def test_只读题库上传返回明确409(client, bank_db, monkeypatch):
+    """HA 把题库 SQLite 挂成 :ro；不能把「只读」这个部署边界变成 500。"""
+    import sqlite3
+
+    from app.tools import bank_private as tools
+
+    def boom(*args, **kwargs):
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+
+    monkeypatch.setattr(tools, "insert_questions", boom)
+    r = await client.post(
+        "/api/bank/private/upload",
+        files=_upload_files(TEMPLATE),
+        data={"domain": "rag", "difficulty": "L2"},
+    )
+    assert r.status_code == 409, r.text
+    assert "只读" in r.json()["detail"]
+
+
+async def test_只读题库编辑返回明确409(client, bank_db, monkeypatch):
+    import sqlite3
+
+    from app.tools import bank_private as tools
+
+    await client.post(
+        "/api/bank/private/upload",
+        files=_upload_files(TEMPLATE),
+        data={"domain": "rag", "difficulty": "L2"},
+    )
+    qid = (await client.get("/api/bank/private/questions")).json()["items"][0]["question_id"]
+
+    def boom(*args, **kwargs):
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+
+    monkeypatch.setattr(tools, "update_question", boom)
+    r = await client.patch(f"/api/bank/private/questions/{qid}", json={"status": "draft"})
+    assert r.status_code == 409, r.text
+    assert "只读" in r.json()["detail"]
+
+
 async def test_重传同一份文件报重复且不覆盖编辑(client, bank_db):
     await client.post("/api/bank/private/upload", files=_upload_files(TEMPLATE),
                       data={"domain": "rag", "difficulty": "L2"})

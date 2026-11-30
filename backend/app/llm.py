@@ -130,24 +130,33 @@ def _slot_tier(model: str | None) -> str:
 
 
 async def _acquire_global_slot(tier: str) -> coordination.SlotLease | None:
-    """取一个全局 LLM 槽；取不到返回 None（调用方按「排队超时」处理）。
+    """取一个全局 LLM 槽。
+
+    返回 None 只表示「Redis 模式但全局槽已满」——调用方必须按可重试错误
+    拒绝，不能回落本地闸门（否则并发上限变成全局槽 + 每 worker 本地槽）。
+    协调层基础设施不可用抛 CoordinationUnavailable，由调用方决定是否回退
+    本地闸门（Redis 故障时的既有兜底）。
 
     **只有 Redis 模式才用全局槽**：memory 模式下进程内闸门（reliability.ConcurrencyGate）
-    已经够用，再加一层就是双重限流。Redis 模式下反过来——全局槽是主限制，
-    进程内 Semaphore 只作为 Redis 故障时的兜底。
+    已经够用，再加一层就是双重限流。
     """
     settings = get_settings()
     if settings.coordination_backend != "redis":
         return None
     try:
         coordinator = coordination.get_coordinator(settings)
-    except Exception:  # noqa: BLE001 —— 协调层不可用不该让面试全挂
-        return None
+    except Exception as exc:  # noqa: BLE001 —— 协调层不可用 ≠ 槽位已满
+        raise coordination.CoordinationUnavailable(
+            f"协调层不可用：{exc}"
+        ) from exc
     try:
         return await coordinator.acquire_slot(tier, timeout=settings.llm_acquire_timeout_s)
-    except Exception as exc:  # noqa: BLE001 —— 同上：槽位拿不到按本地闸门继续
-        logger.warning("获取全局 LLM 槽失败（回退本地闸门）：%s", exc)
-        return None
+    except coordination.CoordinationUnavailable:
+        raise
+    except Exception as exc:  # noqa: BLE001 —— 未知故障按协调层不可用处理
+        raise coordination.CoordinationUnavailable(
+            f"获取全局 LLM 槽失败：{exc}"
+        ) from exc
 
 
 async def _release_global_slot(lease: coordination.SlotLease) -> None:
@@ -170,13 +179,25 @@ async def _upstream_slot(guard: reliability.UpstreamGuard, model: str | None, pu
     """
     tier = _slot_tier(model)
     started = time.monotonic()
-    lease = await _acquire_global_slot(tier)
+    settings = get_settings()
+    local_gate = settings.coordination_backend != "redis"
+    lease: coordination.SlotLease | None = None
+    if not local_gate:
+        try:
+            lease = await _acquire_global_slot(tier)
+        except coordination.CoordinationUnavailable as exc:
+            # Redis 故障：允许回退本地闸门（上游保护不能因为 Redis 挂了就没了）。
+            logger.warning("全局 LLM 槽不可用（回退本地闸门）：%s", exc)
+            local_gate = True
     metrics.record_llm_slot_wait(tier, time.monotonic() - started)
     metrics.set_breaker_open(tier, guard.breaker.state is reliability.BreakerState.OPEN)
     try:
-        if lease is None:
+        if local_gate:
             async with guard.acquire():
                 yield
+        elif lease is None:
+            # Redis 健康但全局槽全满：拒绝，不回落本地闸门（P4-E4 全局并发上限）。
+            raise UpstreamBusy(f"{tier} 全局 LLM 槽已满，排队超时")
         else:
             async with guard.acquire_breaker():
                 yield

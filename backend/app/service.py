@@ -361,8 +361,9 @@ class Service:
     async def renew_session(self, interview_id: str, token: str) -> bool:
         """续租会话锁（J6-B）：活跃 SSE 流靠它把 TTL 续下去。
 
-        失败返回 False（token 不匹配 / Redis 抖动）：心跳只记录，不打断面试；
-        锁的最终释放仍由 `finally` 或 TTL 兜底。
+        token 不匹配返回 False（心跳停止续租）；Redis 异常抛
+        CoordinationUnavailable（心跳记录后继续重试）。锁的最终释放仍由
+        `finally` 或 TTL 兜底。
         """
         return await self.coordinator.renew_session(interview_id, token)
 
