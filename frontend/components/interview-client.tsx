@@ -177,6 +177,9 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const cameraStartingRef = useRef(false); // 连点防护：starting 期间第二次点击直接拦住
+  const mountedRef = useRef(false); // 异步 getMediaUser 期间离开页面时，晚到的流要收掉
+  const roomLockedRef = useRef(false); // 只读回放/已结束：摄像头不得再开
+  const streamAbortRef = useRef<AbortController | null>(null); // 离开页面时中断 SSE
   const panelRestoredRef = useRef(false); // 刷新恢复工作台面板只试一次
   const nearBottomRef = useRef(true);
   const messagesRef = useRef<ChatItem[]>([]);
@@ -294,17 +297,32 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
    * 文案按 DOMException 分流（M5 语音同款降级链：明说原因、给出路）。
    */
   const startCamera = useCallback(async () => {
+    if (roomLockedRef.current) return; // 只读回放/已结束场次不允许再开
     if (cameraStreamRef.current || cameraStartingRef.current) return;
     cameraStartingRef.current = true;
     setCameraStarting(true);
     setNotice(null);
     try {
       const stream = await openCamera();
+      /* 权限弹窗期间离开页面：卸载清理已经跑过，这里必须自己把流收掉。 */
+      if (!mountedRef.current || roomLockedRef.current) {
+        stopStream(stream);
+        return;
+      }
+      /* 拔掉设备：track 结束，画面不能停在最后一帧还显示 Camera on。 */
+      for (const track of stream.getTracks()) {
+        track.addEventListener("ended", () => {
+          if (cameraStreamRef.current !== stream) return;
+          stopStream(stream);
+          cameraStreamRef.current = null;
+          setCameraStream(null);
+        });
+      }
       cameraStreamRef.current = stream;
       setCameraStream(stream);
       rememberCamera(true);
     } catch (err) {
-      setNotice(cameraErrorMessage(err));
+      if (mountedRef.current) setNotice(cameraErrorMessage(err));
     } finally {
       cameraStartingRef.current = false;
       setCameraStarting(false);
@@ -451,6 +469,7 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
 
   /* 面试结束（报告就绪）或只读回放：摄像头必须真的关掉，不只是藏起来 */
   useEffect(() => {
+    roomLockedRef.current = readonly || reportReady;
     if ((reportReady || readonly) && cameraStreamRef.current) stopCamera();
   }, [reportReady, readonly, stopCamera]);
 
@@ -475,16 +494,19 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
     };
   }, [interviewId, applySession]);
 
-  /* 草稿恢复（2026-11）：会话加载成功后再恢复；只读回放 / 加载失败不恢复。 */
+  /* 草稿恢复（2026-11）：会话加载成功后再恢复；只读回放不恢复。
+     加载失败**不清理** localStorage：网络抖动不该把用户输入的回答永久删掉，
+     刷新后还能恢复。 */
   useEffect(() => {
     if (loading || draftHydrated) return;
-    if (readonly || error) {
+    if (readonly) {
       draftRef.current = "";
       setDraft("");
       setDraftHydrated(true);
       clearSavedDraft(interviewId);
       return;
     }
+    if (error) return; // 保留草稿，等用户刷新/重试；不标记 hydrated，避免空值覆盖
     const saved = readSavedDraft(interviewId);
     if (saved !== null) {
       draftRef.current = saved;
@@ -692,6 +714,12 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
     });
     try {
       await recorder.start();
+      /* 权限弹窗/建连期间离开页面：卸载清理读不到 recorderRef（赋值在 start 之后），
+         必须在这里补收摊，否则麦克风会一直亮着并继续上送。 */
+      if (!mountedRef.current) {
+        recorder.cancel();
+        return;
+      }
       speechRef.current.begin();
       recorderRef.current = recorder;
       setRecording(true);
@@ -755,16 +783,18 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
     currentQuestionRef.current = latestQuestionText(messages, true);
   }, [messages]);
 
-  /* 离开页面时收摊：麦克风轨道、AudioContext、WS、正在播的音频、附件预览 URL、摄像头轨道一个都不留 */
-  useEffect(
-    () => () => {
+  /* 离开页面时收摊：SSE、麦克风轨道、AudioContext、WS、正在播的音频、附件预览 URL、摄像头轨道一个都不留 */
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      streamAbortRef.current?.abort();
       recorderRef.current?.cancel();
       speakerRef.current?.stop();
       for (const item of attachmentsRef.current) URL.revokeObjectURL(item.url);
       stopStream(cameraStreamRef.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   const degradedBadge = degradedNotice(degraded);
 
@@ -872,6 +902,8 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
         void reconcileFailure(turn);
       };
       streamingRef.current = true;
+      const streamAbort = new AbortController();
+      streamAbortRef.current = streamAbort;
       try {
         await sendMessage(
           interviewId,
@@ -885,14 +917,16 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
           }),
           images,
           speech,
+          streamAbort.signal,
         );
       } catch (err) {
-        // 401 由全局确认框接管，不再重复提示（重试也只会再 401）
-        if (!(err instanceof UnauthorizedError)) {
+        // 主动 abort（离开页面）不是失败：不要再记 pending/错误横幅
+        if (!streamAbort.signal.aborted && !(err instanceof UnauthorizedError)) {
           failed(err instanceof Error ? err.message : "网络异常，请重试");
         }
         queueRef.current.clear(); // 丢弃未吐完的残缺文案，避免与错误提示混淆
       } finally {
+        if (streamAbortRef.current === streamAbort) streamAbortRef.current = null;
         streamingRef.current = false;
         /* 没收敛到终稿的流式气泡 = 该消息从未落 checkpoint（节点抛错则状态不提交）：
            留着就是「看得见、刷新就没」的假消息，收走（重试会重跑该节点、重新流一遍） */
@@ -977,6 +1011,10 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
   };
 
   const handleEnd = () => {
+    if (attaching) {
+      setNotice("图片仍在上传，请稍候再结束面试。");
+      return;
+    }
     if (flushPending("上一轮的回答还没提交成功，已先为你重发；看到面试官回应后再结束面试。")) {
       return;
     }
@@ -1226,7 +1264,7 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
             <button
               type="button"
               onClick={handleEnd}
-              disabled={busy || finished || loading || recording || transcribing}
+              disabled={busy || finished || loading || recording || transcribing || attaching}
               className="flex h-[38px] w-full items-center justify-center gap-2 rounded-lg border border-white/20 text-[12px] text-[#d7d9de] transition-colors hover:border-white/40 hover:bg-white/5 disabled:pointer-events-none disabled:opacity-45"
             >
               <Square className="size-3.5" strokeWidth={1.8} />
@@ -1327,7 +1365,7 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
               <button
                 type="button"
                 onClick={handleEnd}
-                disabled={busy || finished || loading || recording || transcribing}
+                disabled={busy || finished || loading || recording || transcribing || attaching}
                 className="inline-flex h-7 items-center gap-1.5 rounded-md border border-room-line px-2 text-[10.5px] text-room-muted transition-colors hover:border-room-line-strong hover:text-room-ink disabled:pointer-events-none disabled:opacity-45 xl:hidden"
               >
                 <Square className="size-3" strokeWidth={1.8} />
@@ -1347,6 +1385,7 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
             starting={cameraStarting}
             onToggle={toggleCamera}
             remembered={cameraRemembered}
+            cameraDisabled={readonly || reportReady}
           />
         </div>
 
@@ -1626,6 +1665,7 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
             starting={cameraStarting}
             onToggle={toggleCamera}
             remembered={cameraRemembered}
+            disabled={readonly || reportReady}
             className="rounded-none border-0"
           />
           <div className="flex items-center justify-between border-t border-room-line px-2.5 py-2 font-mono text-[8px] text-room-muted">

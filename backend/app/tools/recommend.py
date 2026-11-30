@@ -11,8 +11,9 @@ M3 的 `hybrid_search`（同一套嵌入 + RRF + rerank，不另起检索链路�
 - **排除本场已问过的题**：复盘卡已给过它们的参考答案，推荐要给同域**新材料**。
   检索条数取 `k + 本场该域已问数`——最多只有这么多条会被过滤掉，故过滤后仍 ≥ k
   （题库够的话）。比固定 margin 稳：不依赖「题库比 margin 厚」这种假设。
-- **检索失败直接抛**（同 hybrid_search 的 rerank 口径）：调用方按 500 处置，
-  前端给错误态 + 重试，绝不静默给半份推荐。
+- **rerank 失败降级**（J9）：检索层回退 RRF 融合序，分组带 `degraded=True`；
+  接口汇总为顶层 `degraded`，前端显示「排序服务暂不可用」提示。嵌入/Qdrant/join
+  等其它检索失败仍直接抛（500 + 错误态），不静默给半份推荐。
 """
 
 from __future__ import annotations
@@ -114,6 +115,7 @@ async def _recommend_one(
         # 下 rerank 三种形态净贡献全为负（−0.152 / 剥标签后 −0.042 / 逐漏点融合 −0.114），
         # 短查询才有正贡献（+0.055）；无漏点回退的纯域名查询仍走 rerank
         rerank=not item["missed"],
+        degrade_on_rerank_failure=True,
         db_path=db_path,
     )
     fresh = [row for row in hits if row["question_id"] not in asked][:k]
@@ -123,4 +125,5 @@ async def _recommend_one(
         "advice": item["advice"],
         "status": "ok" if cards else ("exhausted" if hits else "empty"),
         "cards": cards,
+        "degraded": bool(getattr(hits, "degraded", False)),
     }

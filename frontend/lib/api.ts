@@ -300,11 +300,14 @@ export async function sendMessage(
   images: string[] = [],
   /** 语音指标（M16）：本稿的原始计数；纯手打消息不传 */
   speech?: SpeechCounters | null,
+  /** 离开面试间时中断流：不中断的话 SSE 与 TTS 会在别的页面继续跑 */
+  signal?: AbortSignal,
 ): Promise<void> {
   await postSSE(
     `/api/interviews/${interviewId}/messages`,
     messageBody(content, images, speech),
     onEvent,
+    signal,
   );
 }
 
@@ -382,6 +385,8 @@ export type RecommendationsResponse = {
   interview_id: string;
   position: string;
   groups: RecommendationGroup[];
+  /** rerank 失败、已回退 RRF 融合序（J9）；旧后端无此字段按 false 处理 */
+  degraded?: boolean;
 };
 
 /** 学习推荐（FR-20）：读该场报告的短板域现检索，未结束/无报告 404。 */

@@ -105,6 +105,14 @@ class CircuitBreaker:
         self._probe_in_flight = False
         self.state = BreakerState.CLOSED
 
+    def release_probe(self) -> None:
+        """探针没有真正打到上游（闸门超时 / 取消）：只复位标记，不改状态。
+
+        否则 `_probe_in_flight=True` 会永久留在 HALF_OPEN：之后 `allow()` 恒为
+        False，该模型的所有调用都判熔断，只能重启进程。
+        """
+        self._probe_in_flight = False
+
     def record_failure(self) -> None:
         self._probe_in_flight = False
         if self.state is BreakerState.HALF_OPEN:
@@ -149,8 +157,18 @@ class UpstreamGuard:
         """断路器放行 + 闸门占位；两者不过则抛 UpstreamBusy（不发起上游调用）。"""
         if not self.breaker.allow():
             raise UpstreamBusy(f"{self.name} 上游已熔断，冷却中")
-        async with self.gate.slot():
-            yield
+        try:
+            async with self.gate.slot():
+                try:
+                    yield
+                finally:
+                    # 调用方正常会 record_success/record_failure；这里兜住取消
+                    # 或调用方漏记账，保证探针标记不会永久留在 True。
+                    self.breaker.release_probe()
+        except UpstreamBusy:
+            # 探针在本地闸门排队超时：没打到上游，复位后下一次还能再探。
+            self.breaker.release_probe()
+            raise
 
     @asynccontextmanager
     async def acquire_breaker(self) -> AsyncIterator[None]:
@@ -164,15 +182,25 @@ class UpstreamGuard:
         """
         if not self.breaker.allow():
             raise UpstreamBusy(f"{self.name} 上游已熔断，冷却中")
-        yield
+        try:
+            yield
+        finally:
+            self.breaker.release_probe()
 
     def record_success(self) -> None:
         self.breaker.record_success()
 
     def record_failure(self, exc: BaseException) -> None:
-        """按注入判据过滤：内容类失败不计入（见模块 docstring）。"""
+        """按注入判据过滤：内容类失败不计入（见模块 docstring）。
+
+        内容类错误（JSON 不合法 / 400）说明上游**活着**：探针应闭合，而不是
+        留在 HALF_OPEN。若按「不计入」直接跳过，探针标记会永久不清，下一次
+        `allow()` 恒为 False。
+        """
         if self._counts_as_failure(exc):
             self.breaker.record_failure()
+        else:
+            self.breaker.record_success()
 
     async def run(self, call: Callable[[], Awaitable[Any]]) -> Any:
         async with self.acquire():

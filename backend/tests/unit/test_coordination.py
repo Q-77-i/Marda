@@ -9,6 +9,8 @@ Lua 比对释放），真 Redis 的连通性由 tests/integration 覆盖。
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from app.coordination import (
@@ -51,6 +53,15 @@ async def test_释放时token不匹配就不删锁(coordinator):
     assert await coordinator.acquire_session("iv-1") is None  # 锁还在
     await coordinator.release_session("iv-1", token_a)
     assert await coordinator.acquire_session("iv-1") is not None
+
+
+async def test_锁可以续租且token必须匹配(coordinator):
+    """心跳用：token 匹配才续；释放后 / 别人的 token 都不能续。"""
+    token = await coordinator.acquire_session("iv-1")
+    assert await coordinator.renew_session("iv-1", token) is True
+    assert await coordinator.renew_session("iv-1", "别人的token") is False
+    await coordinator.release_session("iv-1", token)
+    assert await coordinator.renew_session("iv-1", token) is False
 
 
 async def test_限流超限返回False(coordinator):
@@ -109,6 +120,66 @@ async def test_redis挂掉时会话锁fail_closed():
         await broken.acquire_session("iv-1")
 
 
+async def test_redis取锁要求从库确认_不足则fail_closed():
+    """Sentinel 切换可能提升没收到锁的副本：WAIT 不足必须释放并拒绝。"""
+    fake = _FakeRedis(wait_ack=1)
+    coordinator = RedisCoordinator(
+        fake, slots={"flash": 1, "pro": 1}, replica_acks=2
+    )
+    with pytest.raises(CoordinationUnavailable):
+        await coordinator.acquire_session("iv-wait")
+    assert "interview:iv-wait:lock" not in fake.store, "确认不足时必须把锁删掉"
+
+
+async def test_会话锁走独立连接池():
+    """SET 与 WAIT 必须在同一连接；锁操作走独立的单连接池。
+
+    redis-py 的 execute_command 每次从池里取连接。高并发下 WAIT 若落在
+    另一条连接上，只能证明那条连接自己的写偏移——Sentinel 切换的复制
+    保证就是假的。
+    """
+    main = _FakeRedis()
+    lock = _FakeRedis()
+    coordinator = RedisCoordinator(
+        main, lock_client=lock, slots={"flash": 1, "pro": 1}
+    )
+    token = await coordinator.acquire_session("iv-lock")
+    assert token
+    assert "interview:iv-lock:lock" in lock.store
+    assert "interview:iv-lock:lock" not in main.store
+
+    assert await coordinator.renew_session("iv-lock", token) is True
+    await coordinator.release_session("iv-lock", token)
+    assert "interview:iv-lock:lock" not in lock.store
+
+
+async def test_redis取锁从库确认足够时成功():
+    fake = _FakeRedis(wait_ack=2)
+    coordinator = RedisCoordinator(
+        fake, slots={"flash": 1, "pro": 1}, replica_acks=2
+    )
+    token = await coordinator.acquire_session("iv-wait-ok")
+    assert token
+    assert await coordinator.renew_session("iv-wait-ok", token) is True
+
+
+async def test_续租遇Redis异常不能伪装成token失效():
+    """心跳按 False 判「锁已被接管」；Redis 抖动绝不能走这个分支。
+
+    否则一次瞬时错误会让心跳永久停止，锁 TTL 到期后第二个请求可以 resume
+    同一条 thread。后端异常必须抛给心跳层，由它继续重试。
+    """
+    class _FlakyRedis(_FakeRedis):
+        async def eval(self, *args, **kwargs):
+            raise ConnectionError("redis blip")
+
+    coordinator = RedisCoordinator(_FlakyRedis(), slots={"flash": 1, "pro": 1})
+    token = await coordinator.acquire_session("iv-blip")
+    assert token
+    with pytest.raises(CoordinationUnavailable):
+        await coordinator.renew_session("iv-blip", token)
+
+
 async def test_redis挂掉时限流fail_open():
     """限流是保护不是正确性：Redis 不可用要放行。"""
     broken = RedisCoordinator(_BrokenRedis(), slots={"flash": 1, "pro": 1})
@@ -120,6 +191,24 @@ async def test_redis挂掉时LLM槽回退进程内():
     broken = RedisCoordinator(_BrokenRedis(), slots={"flash": 1, "pro": 1})
     lease = await broken.acquire_slot("flash", timeout=0.2)
     assert isinstance(lease, SlotLease)
+    assert lease.backend == "memory"
+
+
+async def test_redis回退槽位要原路释放():
+    """fallback lease 必须还给 MemoryCoordinator，不能拿它去删 Redis 的键。
+
+    否则 Redis 每次抖动都会泄漏进程内槽位，累计满后回退路径恒等超时。
+    """
+    broken = RedisCoordinator(
+        _BrokenRedis(),
+        slots={"flash": 1, "pro": 1},
+        fallback=MemoryCoordinator(slots={"flash": 1, "pro": 1}),
+    )
+    first = await broken.acquire_slot("flash", timeout=0.2)
+    assert first is not None
+    await broken.release_slot(first)
+    second = await broken.acquire_slot("flash", timeout=0.2)
+    assert second is not None
 
 
 async def test_redis_tts票据跨worker共享():
@@ -142,19 +231,26 @@ async def test_redis挂掉时tts票据回退进程内():
 
 
 class _FakeRedis:
-    """够用的假 Redis：SET NX PX / INCR / EXPIRE / EVAL（只实现比对删除这一支）。"""
+    """够用的假 Redis：SET NX EX / INCR / EXPIRE / EVAL（释放 + 续租）/ WAIT。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, wait_ack: int = 2) -> None:
         self.store: dict[str, str] = {}
         self.expiry: dict[str, float] = {}
+        self.wait_ack = wait_ack
+        self.waits: list[tuple[int, int]] = []
 
     async def set(self, key, value, nx=False, ex=None):
         if nx and key in self.store:
             return None
         self.store[key] = value if isinstance(value, str) else value.decode()
+        if ex is not None:
+            self.expiry[key] = time.monotonic() + ex
         return True
 
     async def get(self, key):
+        if key in self.expiry and self.expiry[key] <= time.monotonic():
+            self.store.pop(key, None)
+            self.expiry.pop(key, None)
         return self.store.get(key)
 
     async def incr(self, key):
@@ -162,13 +258,24 @@ class _FakeRedis:
         return int(self.store[key])
 
     async def expire(self, key, seconds):
+        self.expiry[key] = time.monotonic() + seconds
         return True
 
-    async def eval(self, script, numkeys, key, token):
-        if self.store.get(key) == token:
-            del self.store[key]
+    async def eval(self, script, numkeys, key, *args):
+        token = args[0] if args else None
+        if self.store.get(key) != token:
+            return 0
+        if len(args) >= 2:  # 续租：token + ttl_ms
+            self.expiry[key] = time.monotonic() + int(args[1]) / 1000
             return 1
-        return 0
+        del self.store[key]  # 释放
+        self.expiry.pop(key, None)
+        return 1
+
+    async def execute_command(self, command, *args):
+        assert command == "WAIT"
+        self.waits.append((int(args[0]), int(args[1])))
+        return self.wait_ack
 
     async def aclose(self):
         return None
@@ -188,6 +295,9 @@ class _BrokenRedis:
         raise ConnectionError("redis down")
 
     async def eval(self, *args, **kwargs):
+        raise ConnectionError("redis down")
+
+    async def execute_command(self, *args, **kwargs):
         raise ConnectionError("redis down")
 
     async def aclose(self):

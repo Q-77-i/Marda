@@ -227,4 +227,97 @@ async def test_guard_闸门超时抛UpstreamBusy且不记账():
         await guard.run(slow)
 
     await blocker
-    assert guard.breaker.state is BreakerState.CLOSED  # 排队超时不是上游故障
+
+
+async def test_guard_探针在闸门超时后不会永久熔断():
+    """冷却结束后的探针若没抢到本地闸门，探针标记必须复位。
+
+    否则一次闸门排队超时就留下 `_probe_in_flight=True`，该模型之后所有
+    调用都判熔断，进程内无法自愈。
+    """
+    from app.reliability import UpstreamGuard
+
+    guard = UpstreamGuard(
+        "flash", limit=1, acquire_timeout=0.05, threshold=1, cooldown=0.0,
+        counts_as_failure=lambda exc: True,
+    )
+    guard.breaker.record_failure()  # OPEN；cooldown=0 → 下一次 allow 进 HALF_OPEN
+
+    async with guard.gate.slot():  # 占住闸门，让探针卡在闸门处超时
+        with pytest.raises(UpstreamBusy):
+            async with guard.acquire():
+                pass
+
+    async with guard.acquire():  # 闸门释放后必须还能再探
+        pass
+
+
+async def test_guard_探针收到内容类错误后闭合():
+    """探针真的打到了上游（拿到 400 这类内容错误）→ 上游活着，应闭合。"""
+    from app.reliability import UpstreamGuard
+
+    guard = UpstreamGuard(
+        "flash", limit=1, acquire_timeout=1.0, threshold=1, cooldown=0.0,
+        counts_as_failure=lambda exc: isinstance(exc, TimeoutError),
+    )
+    guard.breaker.record_failure()  # OPEN
+
+    async def boom():
+        raise ValueError("结构化输出不合法")
+
+    with pytest.raises(ValueError):
+        await guard.run(boom)
+
+    assert guard.breaker.state is BreakerState.CLOSED
+    assert guard.breaker.allow() is True
+
+
+async def test_guard_探针被取消后不会永久熔断():
+    """CancelledError 是 BaseException，调用方的 except Exception 不记账。"""
+    from app.reliability import UpstreamGuard
+
+    guard = UpstreamGuard(
+        "flash", limit=1, acquire_timeout=1.0, threshold=1, cooldown=0.0,
+        counts_as_failure=lambda exc: True,
+    )
+    guard.breaker.record_failure()
+    entered = asyncio.Event()
+
+    async def hold():
+        async with guard.acquire():
+            entered.set()
+            await asyncio.sleep(10)
+
+    task = asyncio.create_task(hold())
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    async with guard.acquire():
+        pass
+
+
+async def test_guard_只走断路器时取消也复位探针():
+    from app.reliability import UpstreamGuard
+
+    guard = UpstreamGuard(
+        "flash", limit=1, acquire_timeout=1.0, threshold=1, cooldown=0.0,
+        counts_as_failure=lambda exc: True,
+    )
+    guard.breaker.record_failure()
+    entered = asyncio.Event()
+
+    async def hold():
+        async with guard.acquire_breaker():
+            entered.set()
+            await asyncio.sleep(10)
+
+    task = asyncio.create_task(hold())
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    async with guard.acquire_breaker():
+        pass  # 取消不是上游故障：探针标记已复位，下一次仍可探

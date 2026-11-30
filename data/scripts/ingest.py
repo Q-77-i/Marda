@@ -258,34 +258,40 @@ async def write_qdrant(questions: list[dict], settings, *, client=None, embedder
     client = client or AsyncQdrantClient(url=settings.qdrant_url, timeout=60)
     embedder = embedder or EmbeddingClient(settings.embedding_url)
 
-    if COLLECTION in {c.name for c in (await client.get_collections()).collections}:
-        await client.delete_collection(COLLECTION)
-    await client.create_collection(
-        collection_name=COLLECTION,
-        vectors_config={DENSE: VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE)},
-        sparse_vectors_config={SPARSE: SparseVectorParams()},
-    )
-
-    vectors = await embedder.embed(
-        [question_doc_text(q["question"], q.get("key_points") or []) for q in questions]
-    )
-    if len(vectors) != len(questions):
-        raise RuntimeError(f"向量数 {len(vectors)} 与题目数 {len(questions)} 不一致")
-
-    points = []
-    for question, vector in zip(questions, vectors):
-        if len(vector.dense) != VECTOR_SIZE:
-            raise RuntimeError(f"{question['question_id']} dense 维度 {len(vector.dense)} != {VECTOR_SIZE}")
-        points.append(
-            PointStruct(
-                id=point_id(question["question_id"]),
-                vector={DENSE: vector.dense, SPARSE: to_sparse_vector(vector.sparse)},
-                payload=_qdrant_payload(question),
-            )
+    try:
+        # 先算完向量并校验，再动旧集合：嵌入服务是最常见的失败点，
+        # 先 delete 会让一次嵌入失败把检索索引清空（重跑成功前恒无题）。
+        vectors = await embedder.embed(
+            [question_doc_text(q["question"], q.get("key_points") or []) for q in questions]
         )
-    await client.upsert(collection_name=COLLECTION, points=points, wait=True)
-    if own_client:
-        await client.close()
+        if len(vectors) != len(questions):
+            raise RuntimeError(f"向量数 {len(vectors)} 与题目数 {len(questions)} 不一致")
+
+        points = []
+        for question, vector in zip(questions, vectors):
+            if len(vector.dense) != VECTOR_SIZE:
+                raise RuntimeError(
+                    f"{question['question_id']} dense 维度 {len(vector.dense)} != {VECTOR_SIZE}"
+                )
+            points.append(
+                PointStruct(
+                    id=point_id(question["question_id"]),
+                    vector={DENSE: vector.dense, SPARSE: to_sparse_vector(vector.sparse)},
+                    payload=_qdrant_payload(question),
+                )
+            )
+
+        if COLLECTION in {c.name for c in (await client.get_collections()).collections}:
+            await client.delete_collection(COLLECTION)
+        await client.create_collection(
+            collection_name=COLLECTION,
+            vectors_config={DENSE: VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE)},
+            sparse_vectors_config={SPARSE: SparseVectorParams()},
+        )
+        await client.upsert(collection_name=COLLECTION, points=points, wait=True)
+    finally:
+        if own_client:
+            await client.close()
     print(f"已重建 collection：{COLLECTION}（命名双向量 dense {VECTOR_SIZE}d cosine + sparse）")
     return len(points)
 

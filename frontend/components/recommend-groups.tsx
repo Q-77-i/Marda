@@ -24,15 +24,19 @@ import { cn } from "@/lib/utils";
 export function RecommendGroups({
   interviewId,
   showAdvice = true,
+  focusDomain = null,
   onGroups,
 }: {
   interviewId: string;
   /** 报告页已有「学习建议」卡（同一批文案），传 false 避免同页复述 */
   showAdvice?: boolean;
+  /** 学习计划任务跳转时高亮并滚动到该域；报告页不传 */
+  focusDomain?: string | null;
   /** 学习页用第一组生成左侧建议卡；报告页不传 */
   onGroups?: (groups: RecommendationGroup[]) => void;
 }) {
   const [groups, setGroups] = useState<RecommendationGroup[] | null>(null);
+  const [degraded, setDegraded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const onGroupsRef = useRef(onGroups);
@@ -44,9 +48,11 @@ export function RecommendGroups({
   const load = useCallback(async () => {
     setError(null);
     setGroups(null);
+    setDegraded(false);
     try {
       const body = await getRecommendations(interviewId);
       setGroups(body.groups);
+      setDegraded(Boolean(body.degraded));
       onGroupsRef.current?.(body.groups);
     } catch (err) {
       setError(err instanceof Error ? err.message : "推荐加载失败");
@@ -87,10 +93,26 @@ export function RecommendGroups({
 
   return (
     <div className="flex flex-col gap-6">
+      {degraded ? (
+        <p
+          role="status"
+          className="rounded-lg border border-dashed border-border bg-muted/30 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground"
+        >
+          排序服务暂不可用，当前按融合检索顺序展示推荐（质量可能略降）；可稍后重试。
+        </p>
+      ) : null}
       {groups.map((group) => {
         const notice = groupNotice(group.status);
         return (
-          <section key={group.domain} className="flex flex-col gap-3">
+          <section
+            key={group.domain}
+            id={`domain-${group.domain}`}
+            className={cn(
+              "scroll-mt-24 flex flex-col gap-3 rounded-xl transition-colors",
+              focusDomain === group.domain &&
+                "bg-primary/[0.03] p-3 ring-1 ring-primary/20",
+            )}
+          >
             <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="warning">{domainLabel(group.domain)}</Badge>

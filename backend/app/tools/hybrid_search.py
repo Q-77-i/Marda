@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,18 @@ RRF_CANDIDATES = 30  # 每路候选数 = 融合候选数（rerank 输入）
 _DOMAIN_LABEL_VALUES = frozenset(DOMAIN_LABELS.values())
 # 过滤维度（M6 FR-12 浏览筛选）：payload 字段同出题检索（SPEC §8.1），过滤下推到两路 prefetch
 FILTER_KEYS = ("domain", "difficulty", "company", "round")
+
+logger = logging.getLogger(__name__)
+
+
+class SearchHits(list[dict[str, Any]]):
+    """检索结果列表；`degraded=True` 表示 rerank 失败、已回退 RRF 融合序。
+
+    继承 list 保持所有现有调用方的类型/行为不变；只有显式开启降级的调用方
+    （学习推荐）读取这个标记，前端据此显示「排序服务暂不可用」提示。
+    """
+
+    degraded: bool = False
 
 
 def _rerank_query(query: str) -> str:
@@ -71,6 +84,7 @@ async def hybrid_search(
     k: int = 5,
     filters: dict[str, str | None] | None = None,
     rerank: bool = True,
+    degrade_on_rerank_failure: bool = False,
     embedder: EmbeddingClient | None = None,
     qclient: Any | None = None,
     ranker: Callable[..., Awaitable[list[tuple[int, float]]]] | None = None,
@@ -82,6 +96,10 @@ async def hybrid_search(
     （学习推荐）——离线实测该场景下 rerank 三种形态净贡献**全为负**（长查询单次 −0.153 /
     剥标签 −0.042 / 逐漏点融合 −0.114，rrf 基线 NDCG@5 0.813，golden sha `1e40a8d6e84a`），
     而短查询（题库搜索）净贡献 +0.041 → 由调用方按查询形态选择，不在此处猜。
+
+    `degrade_on_rerank_failure=True`（J9）：rerank 失败（402/超时/解析异常）时回退
+    RRF 融合序，返回 `SearchHits.degraded=True`；默认 False 保持「失败直接抛」，
+    题库搜索/MCP 等调用方语义不变。
     """
     if not query.strip():
         raise ValueError("查询文本不能为空")
@@ -122,5 +140,13 @@ async def hybrid_search(
     if len(ordered) <= 1 or not rerank:
         return ordered[:k]
     docs = [question_doc_text(row["question"], row["key_points"]) for row in ordered]
-    ranked = await ranker(_rerank_query(query), docs, top_n=min(k, len(ordered)))
+    try:
+        ranked = await ranker(_rerank_query(query), docs, top_n=min(k, len(ordered)))
+    except Exception as exc:  # noqa: BLE001 —— 只有调用方显式允许时才降级
+        if not degrade_on_rerank_failure:
+            raise
+        logger.warning("rerank 失败，回退 RRF 融合序（degraded）：%s", exc)
+        fallback = SearchHits(ordered[:k])
+        fallback.degraded = True
+        return fallback
     return [ordered[index] for index, _ in ranked[:k]]

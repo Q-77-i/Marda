@@ -146,7 +146,8 @@ class FakeSearcher:
         self._hits = hits or {}
         self.calls: list[dict] = []
 
-    async def __call__(self, query, *, k, filters, rerank=True, db_path):
+    async def __call__(self, query, *, k, filters, rerank=True, db_path,
+                       degrade_on_rerank_failure=False):
         self.calls.append({"query": query, "k": k, "filters": filters, "rerank": rerank})
         return [dict(row) for row in self._hits.get(filters["domain"], [])][:k]
 
@@ -234,6 +235,37 @@ async def test_无短板不检索(attach):
 
     assert await recommend.recommend_for_report(payload, searcher=searcher, db_path=Path("x")) == []
     assert searcher.calls == []
+
+
+async def test_rerank降级在分组上标记(attach):
+    """检索层回退融合序时，分组必须带 degraded=True（前端据此显示降级提示）。"""
+    payload = _payload(["rag"], [])
+
+    class _DegradedHits(list):
+        degraded = True
+
+    class DegradedSearcher(FakeSearcher):
+        async def __call__(self, query, *, k, filters, rerank=True, db_path,
+                           degrade_on_rerank_failure=False):
+            assert degrade_on_rerank_failure is True  # 推荐必须显式开启降级
+            return _DegradedHits(
+                [dict(row) for row in self._hits.get(filters["domain"], [])][:k]
+            )
+
+    groups = await recommend.recommend_for_report(
+        payload, searcher=DegradedSearcher({"rag": [_row("q_a")]}), db_path=Path("x")
+    )
+
+    assert groups[0]["degraded"] is True
+
+
+async def test_正常检索不标降级(attach):
+    payload = _payload(["rag"], [])
+    searcher = FakeSearcher({"rag": [_row("q_a")]})
+
+    groups = await recommend.recommend_for_report(payload, searcher=searcher, db_path=Path("x"))
+
+    assert groups[0]["degraded"] is False
 
 
 async def test_卡片挂来源明细(attach):

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from functools import lru_cache
@@ -39,7 +40,7 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpe
 from pydantic import BaseModel, ValidationError
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential_jitter
 
-from app import coordination, observability, reliability
+from app import coordination, metrics, observability, reliability
 from app.config import get_settings
 from app.reliability import UpstreamBusy
 
@@ -72,14 +73,26 @@ def _is_retryable(exc: BaseException) -> bool:
     return False
 
 
-@lru_cache
-def _get_client() -> AsyncOpenAI:
-    """单例复用连接池；测试通过 monkeypatch 此函数注入 fake。
+def _build_client(settings) -> Any:
+    """按配置构造 LLM 客户端（纯函数，便于单测；`_get_client` 负责缓存）。
 
-    配了 Langfuse key 时换 drop-in 客户端（LLM 调用自动成为 generation，带 usage →
-    token 成本可统计，P1-M4）；未配置时用原生 SDK，零额外开销。
+    `LLM_MODE=fake` 只用于故障演练 / 压测（J6/J7）：确定性输出、可配分片延迟，
+    不调用真实模型、不烧 token。默认 real；显式开启才生效，并打一条启动告警。
+    测试仍通过 monkeypatch `_get_client` 注入，不受这里影响。
     """
-    settings = get_settings()
+    if settings.llm_mode == "fake":
+        from app.llm_fake import FakeLLMClient
+
+        logger.warning(
+            "LLM_MODE=fake：使用确定性 FakeLLM（不调用真实模型）；"
+            "调用前延迟 %.2fs、分片延迟 %.2fs。仅用于演练 / 压测",
+            settings.llm_fake_call_delay_s,
+            settings.llm_fake_delay_s,
+        )
+        return FakeLLMClient(
+            delay_s=settings.llm_fake_delay_s,
+            call_delay_s=settings.llm_fake_call_delay_s,
+        )
     kwargs = {
         "api_key": settings.deepseek_api_key,
         "base_url": settings.deepseek_base_url,
@@ -90,6 +103,16 @@ def _get_client() -> AsyncOpenAI:
 
         return TracingAsyncOpenAI(**kwargs)
     return AsyncOpenAI(**kwargs)
+
+
+@lru_cache
+def _get_client() -> Any:
+    """单例复用连接池；测试通过 monkeypatch 此函数注入 fake。
+
+    配了 Langfuse key 时换 drop-in 客户端（LLM 调用自动成为 generation，带 usage →
+    token 成本可统计，P1-M4）；未配置时用原生 SDK，零额外开销。
+    """
+    return _build_client(get_settings())
 
 
 _guards: dict[str, reliability.UpstreamGuard] = {}
@@ -107,24 +130,33 @@ def _slot_tier(model: str | None) -> str:
 
 
 async def _acquire_global_slot(tier: str) -> coordination.SlotLease | None:
-    """取一个全局 LLM 槽；取不到返回 None（调用方按「排队超时」处理）。
+    """取一个全局 LLM 槽。
+
+    返回 None 只表示「Redis 模式但全局槽已满」——调用方必须按可重试错误
+    拒绝，不能回落本地闸门（否则并发上限变成全局槽 + 每 worker 本地槽）。
+    协调层基础设施不可用抛 CoordinationUnavailable，由调用方决定是否回退
+    本地闸门（Redis 故障时的既有兜底）。
 
     **只有 Redis 模式才用全局槽**：memory 模式下进程内闸门（reliability.ConcurrencyGate）
-    已经够用，再加一层就是双重限流。Redis 模式下反过来——全局槽是主限制，
-    进程内 Semaphore 只作为 Redis 故障时的兜底。
+    已经够用，再加一层就是双重限流。
     """
     settings = get_settings()
     if settings.coordination_backend != "redis":
         return None
     try:
         coordinator = coordination.get_coordinator(settings)
-    except Exception:  # noqa: BLE001 —— 协调层不可用不该让面试全挂
-        return None
+    except Exception as exc:  # noqa: BLE001 —— 协调层不可用 ≠ 槽位已满
+        raise coordination.CoordinationUnavailable(
+            f"协调层不可用：{exc}"
+        ) from exc
     try:
         return await coordinator.acquire_slot(tier, timeout=settings.llm_acquire_timeout_s)
-    except Exception as exc:  # noqa: BLE001 —— 同上：槽位拿不到按本地闸门继续
-        logger.warning("获取全局 LLM 槽失败（回退本地闸门）：%s", exc)
-        return None
+    except coordination.CoordinationUnavailable:
+        raise
+    except Exception as exc:  # noqa: BLE001 —— 未知故障按协调层不可用处理
+        raise coordination.CoordinationUnavailable(
+            f"获取全局 LLM 槽失败：{exc}"
+        ) from exc
 
 
 async def _release_global_slot(lease: coordination.SlotLease) -> None:
@@ -136,21 +168,49 @@ async def _release_global_slot(lease: coordination.SlotLease) -> None:
 
 
 @asynccontextmanager
-async def _upstream_slot(guard: reliability.UpstreamGuard, model: str | None):
+async def _upstream_slot(guard: reliability.UpstreamGuard, model: str | None, purpose: str | None = None):
     """上游并发保护：Redis 模式用全局槽，memory 模式用进程内闸门。
 
     两种模式的**断路器语义一致**（都走 guard.breaker），记账责任也一样
     （成功/失败由调用方调 record_success / record_failure）。
+
+    J8：这里同时记录槽等待（按 tier）与调用结果（tier/purpose/outcome）；
+    断路器状态在调用前后各刷新一次——record_failure 造成的开路也能被下一次采样看到。
     """
-    lease = await _acquire_global_slot(_slot_tier(model))
+    tier = _slot_tier(model)
+    started = time.monotonic()
+    settings = get_settings()
+    local_gate = settings.coordination_backend != "redis"
+    lease: coordination.SlotLease | None = None
+    if not local_gate:
+        try:
+            lease = await _acquire_global_slot(tier)
+        except coordination.CoordinationUnavailable as exc:
+            # Redis 故障：允许回退本地闸门（上游保护不能因为 Redis 挂了就没了）。
+            logger.warning("全局 LLM 槽不可用（回退本地闸门）：%s", exc)
+            local_gate = True
+    metrics.record_llm_slot_wait(tier, time.monotonic() - started)
+    metrics.set_breaker_open(tier, guard.breaker.state is reliability.BreakerState.OPEN)
     try:
-        if lease is None:
+        if local_gate:
             async with guard.acquire():
                 yield
+        elif lease is None:
+            # Redis 健康但全局槽全满：拒绝，不回落本地闸门（P4-E4 全局并发上限）。
+            raise UpstreamBusy(f"{tier} 全局 LLM 槽已满，排队超时")
         else:
             async with guard.acquire_breaker():
                 yield
+    except UpstreamBusy:
+        metrics.record_llm_call(tier, purpose, "busy")
+        raise
+    except Exception:
+        metrics.record_llm_call(tier, purpose, "error")
+        raise
+    else:
+        metrics.record_llm_call(tier, purpose, "ok")
     finally:
+        metrics.set_breaker_open(tier, guard.breaker.state is reliability.BreakerState.OPEN)
         if lease is not None:
             await _release_global_slot(lease)
 
@@ -268,7 +328,7 @@ async def stream_chat(
     guard = _guard_for(model)
     try:
         # 闸门持有期 = 整条流：流式响应体是长连接，只包住建连段等于没限流（P2-M9）
-        async with _upstream_slot(guard, model):
+        async with _upstream_slot(guard, model, purpose):
             try:
                 response = await _create_stream(
                     messages,
@@ -304,7 +364,7 @@ async def _request(
     """发一次请求并取正文；网络层异常统一转 LLMError，并过保护器（P2-M9）。"""
     guard = _guard_for(model)
     try:
-        async with _upstream_slot(guard, model):
+        async with _upstream_slot(guard, model, purpose):
             try:
                 response = await _create(
                     messages,

@@ -395,13 +395,19 @@ def install_hybrid(monkeypatch):
     故按管道 DDL 先把题库两表建好——tmp 库与真实库的差别就只剩「有没有数据」。
     """
 
-    def _install(hits: dict[str, list[dict]]):
+    def _install(hits: dict[str, list[dict]], *, degraded: bool = False):
         calls: list[dict] = []
 
-        async def _search(query, *, k=5, filters=None, rerank=True, db_path=None):
+        class _Hits(list):
+            pass
+
+        async def _search(query, *, k=5, filters=None, rerank=True, db_path=None,
+                          degrade_on_rerank_failure=False):
             domain = (filters or {}).get("domain")
             calls.append({"query": query, "k": k, "domain": domain, "rerank": rerank})
-            return [dict(row) for row in hits.get(domain, [])][:k]
+            result = _Hits([dict(row) for row in hits.get(domain, [])][:k])
+            result.degraded = degraded
+            return result
 
         monkeypatch.setattr(hybrid_search, "hybrid_search", _search)
         return calls
@@ -450,6 +456,22 @@ async def test_学习推荐_按短板域给卡片并排除本场已问题(client
     # 查询文本 = 域名 + 该域漏点（本场全答对 → 回退域名标签）；条数 = k + 已问数
     assert calls[0]["k"] == recommend.RECOMMEND_K + len(asked)
     assert calls[0]["domain"] == domain and calls[0]["query"]
+
+
+async def test_学习推荐_rerank降级返回degraded(client, install_hybrid):
+    """SiliconFlow rerank 失败（如 402）：推荐仍 200，按融合序给卡片并标记降级。"""
+    interview_id = await _finish(client)
+    report = (await client.get(f"/api/interviews/{interview_id}/report")).json()["report"]
+    domain = report["weaknesses"][0]
+    install_hybrid({domain: [_hit("q_new_d", domain)]}, degraded=True)
+
+    r = await client.get(f"/api/interviews/{interview_id}/recommendations")
+
+    assert r.status_code == 200
+    body = r.json()
+    assert body["degraded"] is True
+    assert body["groups"][0]["degraded"] is True
+    assert [c["question_id"] for c in body["groups"][0]["cards"]] == ["q_new_d"]
 
 
 async def test_学习推荐_该域题目全练过时给提示态(client, install_hybrid):

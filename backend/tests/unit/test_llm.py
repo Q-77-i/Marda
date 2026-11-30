@@ -461,6 +461,43 @@ async def test_闸门排队超时转可重试错误且不发上游调用(install
     assert guard.gate.in_flight == 0  # 自己退出后槽位归零
 
 
+async def test_全局槽耗尽不回落本地闸门(install, monkeypatch):
+    """Redis 健康但全局槽全满：必须按可重试错误拒绝，不能走本地闸门。
+
+    回落本地闸门会让并发上限变成「全局槽 + 每 worker 本地槽」，
+    P4-E4 的账户级全局并发保护就失效了。
+    """
+    _reliability_env(monkeypatch, COORDINATION_BACKEND="redis")
+    client = install([_response("不该被调用")])
+
+    async def no_slot(tier):
+        return None
+
+    monkeypatch.setattr(llm, "_acquire_global_slot", no_slot)
+
+    with pytest.raises(llm.LLMError) as excinfo:
+        await llm.chat(MESSAGES)
+
+    assert excinfo.value.retryable is True
+    assert client.calls == []
+
+
+async def test_协调层不可用时才回退本地闸门(install, monkeypatch):
+    """Redis 故障是「协调层不可用」，不是「槽位已满」：这条才允许本地兜底。"""
+    _reliability_env(monkeypatch, COORDINATION_BACKEND="redis")
+    client = install([_response("本地闸门放行")])
+
+    async def unavailable(tier):
+        from app.coordination import CoordinationUnavailable
+
+        raise CoordinationUnavailable("redis down")
+
+    monkeypatch.setattr(llm, "_acquire_global_slot", unavailable)
+
+    assert await llm.chat(MESSAGES) == "本地闸门放行"
+    assert len(client.calls) == 1
+
+
 async def test_chat_json同样过保护器(install, monkeypatch):
     """结构化路径与文案路径共用同一套保护（不是只包了 chat）。"""
     _reliability_env(monkeypatch, LLM_MAX_CONCURRENCY_FLASH="1", LLM_ACQUIRE_TIMEOUT_S="0.05")
