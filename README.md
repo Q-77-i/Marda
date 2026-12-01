@@ -3,12 +3,15 @@
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![Next.js 15](https://img.shields.io/badge/Next.js-15-000000?logo=nextdotjs&logoColor=white)
 ![LangGraph 1.2](https://img.shields.io/badge/LangGraph-1.2-1C3C3C)
+![Java 21](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)
+![Spring Boot 3.3](https://img.shields.io/badge/Spring_Boot-3.3-6DB33F?logo=springboot&logoColor=white)
+![Kafka 3.9](https://img.shields.io/badge/Kafka-3.9-231F20?logo=apachekafka&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![CI](https://github.com/Q-77-i/Marda/actions/workflows/ci.yml/badge.svg)](https://github.com/Q-77-i/Marda/actions/workflows/ci.yml)
 
 为校招计算机学生打造的 **Agent 智能面试学习平台**：模拟面试 → 能力报告 → 短板定位 → 针对性学习，形成可复盘的闭环。
 
-> **定位**：校招简历副项目，目标是可演示、可验收的端到端闭环，不是生产系统。P4 额外验证了多 worker + PostgreSQL + Redis 的本地多进程形态；题库仍是离线只读资产。
+> **定位**：校招简历副项目，目标是可演示、可验收的端到端闭环，不是生产系统。P4 验证多 worker + PostgreSQL + Redis；P5 进一步验证 Java 业务服务 + 轻量网关 + Kafka/outbox 与单机多实例 HA/可观测；题库仍是离线只读资产。
 
 ![面试间：左阶段栏 / 中对话时间线 / 右面试官与候选人舞台；亮场默认，可切暗场](docs/assets/interview-room.png)
 
@@ -18,6 +21,7 @@
 
 - **像真面试一样追问**：LangGraph 五阶段状态机维护整场会话（5 / 10 / 15 轮，断线可续、草稿刷新不丢）；阶段推进、轮数上限、追问与换题决策、难度升降全部是纯代码规则，可解释、可单测、可回放。LLM 只负责出题、评分与追问文案。
 - **一场面试的完整链路**：创建（技术面 / 行为面，可选简历预填；同一份简历只解析一次）→ 开场、自我介绍、项目深挖、技术问答、反问 → 五维报告（含 PDF 导出）、短板定位、学习推荐、能力档案。
+- **报告之后继续学（P5）**：报告完成 → 自动创建学习计划与任务 → 到点通知 → 完成 / 跳过 → 学习行为回写能力档案；Java 业务服务独立部署，学习链路挂掉只降级学习页，不影响面试主链路。
 - **RAG 是 Agent 的工具**：出题走「题库检索 → 难度放宽 → LLM 生成」三级降级；混合检索 = dense + sparse 服务端 RRF + 按查询形态开关的 rerank。
 - **多种输入通道**：文字、语音（豆包流式 ASR + edge-tts，附带语速 / 长停顿 / 口头禅复盘）、截图（视觉评分）；摄像头是 UI 模拟：帧不上传、不落库、AI 不看。右栏另有白板与代码工作台：白板走图片通道，代码工作台独立于状态机（v1 不打分、不执行、不落库）。
 - **可复盘、可观测**：决策回放 + 节点时间线；一次面试 = 一个 Langfuse trace，成本按场次读回。
@@ -60,6 +64,20 @@ cd frontend && pnpm install && pnpm dev                          # :3000
 
 单机形态（SQLite + 单 worker）用 `docker-compose.legacy.yml`；端口、Windows、三组开关与回滚见 [P4-生产化](docs/ops/P4-生产化.md)。
 
+跑完整 P5 闭环（Java 网关 + 学习计划业务 + Kafka 事件链）：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.p5.yml up -d --build
+# → http://localhost:8080；需要 .env 里的 JWT_SECRET / SERVICE_TOKEN
+```
+
+HA 多实例 / 故障演练（单机多实例，不是多可用区）：
+
+```bash
+docker compose -f docker-compose.ha.yml --profile agent --profile events up -d --build
+# 端口、演练步骤与边界见 docs/ops/HA-演练.md
+```
+
 ## 技术栈
 
 | 层 | 选型 |
@@ -68,9 +86,11 @@ cd frontend && pnpm install && pnpm dev                          # :3000
 | LLM | DeepSeek（`deepseek-flash` 主力 / `deepseek-v4-pro` 报告） |
 | 检索 | Qdrant 1.19 · 本地 BGE-M3（dense + sparse）· bge-reranker |
 | 后端 | FastAPI · uvicorn · sse-starlette |
+| Java 业务 / 网关 | Java 21 · Spring Boot 3.3 · Spring Cloud Gateway · Flyway |
+| 消息 / 事件 | Kafka 3.9（KRaft、3 broker/RF3）· outbox + retry topic + DLQ |
 | 前端 | Next.js 15 · TypeScript · Tailwind · shadcn/ui · Recharts · Monaco |
-| 数据 | PostgreSQL 16 · Redis 7 · SQLite（题库只读） |
-| 可观测 | Langfuse |
+| 数据 | PostgreSQL 16 · Redis 7（缓存 / 锁 / Sentinel）· SQLite（题库只读） |
+| 可观测 | Prometheus · Grafana · OpenTelemetry + Jaeger · Langfuse |
 | 语音 | 豆包流式 ASR · edge-tts |
 
 ## 项目结构
@@ -79,7 +99,7 @@ cd frontend && pnpm install && pnpm dev                          # :3000
 backend/   FastAPI + LangGraph（状态机 / agents / RAG / API / 服务层）
 frontend/  Next.js 15（页面 / lib 纯逻辑 / components）
 data/      语料管道、题库、评测与上传文件
-services/  Java 网关 / 业务服务（P5 J2+，Spring Boot）
+services/  Java 21 / Spring Boot：Spring Cloud Gateway + 学习计划业务服务 + Kafka worker / relay
 docs/      PRD / spec（SPEC 索引 + 正文）/ ops（P4 生产化）/ p5（README / 已完成记录 / contracts）/ 里程碑
 ```
 
@@ -88,11 +108,15 @@ docs/      PRD / spec（SPEC 索引 + 正文）/ ops（P4 生产化）/ p5（REA
 ## 验证
 
 ```bash
-cd backend && uv run pytest -q          # 986 passed / 20 skipped（未配 PG/Redis）
-cd frontend && pnpm test                # 353 passed
+cd backend && uv run pytest -q          # 1117 passed / 39 skipped（未配 PG/Redis）
+cd frontend && pnpm test                # 374 passed
+cd services/gateway && mvn -q test      # 32 passed
+cd services/business && mvn -q test     # 75 passed（Testcontainers PG / Kafka）
 ```
 
-本机实测（2026-11）；真链路 smoke、离线评测与评分门禁见 [SPEC §10](docs/spec/10-testing.md)，P4 集成、备份与回滚见 [P4-生产化 §7](docs/ops/P4-生产化.md)。CI 四个 job：后端 pytest · 前端 lint / vitest / build · P4 集成（真 PG + Redis）· 语料守卫。
+P5-J9 验收（HA）：功能 16/16、前端 CDP 探针 9/9、Java 双挂演练 12/12；证据与边界见 [P5-Java业务 §10](docs/p5/P5-Java业务.md#104-验收证据)。
+真链路 smoke、离线评测与评分门禁见 [SPEC §10](docs/spec/10-testing.md)，P4 集成、备份与回滚见 [P4-生产化 §7](docs/ops/P4-生产化.md)。
+CI 七个 job：后端 pytest · 集成（PG + Redis + Kafka）· Java 网关 · Java 业务 · 前端 lint / vitest / build · compose + promtool · 语料红线。
 
 ## 题库与合规
 
@@ -123,6 +147,7 @@ claude mcp add marda-bank -- uv run --directory backend python -m app.mcp_server
 | [docs/spec/SPEC.md](docs/spec/SPEC.md) | 技术规格索引：正文按域拆分到 docs/spec/（状态机、API、数据库、前端、测试） |
 | [docs/spec/](docs/spec/) | 技术规格正文：按域拆分的 §1–§12 |
 | [docs/ops/P4-生产化.md](docs/ops/P4-生产化.md) | 生产化：多 worker + PG + Redis、迁移、备份、已知边界 |
+| [docs/ops/HA-演练.md](docs/ops/HA-演练.md) | P5 HA：单机多实例、故障演练、失败语义与边界 |
 | [docs/p5/README.md](docs/p5/README.md) | P5：为什么做——面试诊断到学习执行的闭环、业务目标与边界 |
 | [docs/p5/P5-Java业务.md](docs/p5/P5-Java业务.md) | P5：Java 业务融合与分布式工程演进（J0–J9 已完成） |
 | [docs/p5/contracts/](docs/p5/contracts/) | P5：OpenAPI 骨架 + 事件 JSON Schema |

@@ -8,8 +8,14 @@
 cp .env.example .env          # 填入自己的 key；测试不需要真实 key
 cd backend && uv sync && uv run pytest -q
 cd frontend && pnpm install && pnpm test
+cd services/gateway && mvn -q test
+cd services/business && mvn -q test
 docker compose up -d --build  # http://localhost:8080
 ```
+
+完整 P5（Java 网关 + 学习计划 + Kafka 事件链）用
+`docker compose -f docker-compose.yml -f docker-compose.p5.yml up -d --build`；
+HA 演练用 `docker-compose.ha.yml`。
 
 测试使用假 key / FakeLLM，不需要真实模型 API。**不要**在测试或 CI 里调用真实模型。P4 集成用例需要真 PostgreSQL / Redis，命令见 [docs/ops/P4-生产化.md §7](docs/ops/P4-生产化.md)。
 
@@ -46,7 +52,7 @@ PR 描述用仓库模板；必须写测试命令和结果。单个 PR 尽量不�
 ## 完成标准
 
 - 关联 Issue 的验收命令通过；
-- 后端 `pytest`、前端 `lint + vitest + build` 绿；
+- 后端 `pytest`、前端 `lint + vitest + build` 绿；改 Java 服务时 `services/gateway` / `services/business` 的 `mvn test` 绿；
 - 新逻辑有测试；数据库变更带迁移 / 回滚说明；
 - 没有密钥、题库原文、私有文档进入提交；
 - PR 描述能让人从零复现验证。
@@ -73,5 +79,6 @@ PR 描述用仓库模板；必须写测试命令和结果。单个 PR 尽量不�
 
 README 是门面；需求看 [PRD](docs/PRD.md)，技术口径看 [SPEC](docs/spec/SPEC.md)，
 生产化看 [P4-生产化](docs/ops/P4-生产化.md)，过程记录看 [里程碑](docs/里程碑.md)；
-P5 业务背景看 [p5/README](docs/p5/README.md)，评估稿看 [P5-Java业务](docs/p5/P5-Java业务.md)，
-契约看 [p5/contracts](docs/p5/contracts/)。改动涉及哪一层，就同步更新对应文档。
+P5 业务背景看 [p5/README](docs/p5/README.md)，执行记录与验收看
+[P5-Java业务](docs/p5/P5-Java业务.md)（J0–J9 已完成），契约看
+[p5/contracts](docs/p5/contracts/)。改动涉及哪一层，就同步更新对应文档。

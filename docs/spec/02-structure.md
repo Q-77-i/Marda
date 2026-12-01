@@ -42,9 +42,15 @@ marda/
 │   ├── eval/                     # 评测产物：summary.md 入库，golden/ 与 results/ gitignore
 │   ├── parsed/ raw/              # 解析产物与开源语料原仓（gitignore）
 │   └── licenses/                 # 语料来源清单（入库）
-├── .github/workflows/ci.yml      # CI：测试 / lint / build / P4 集成 / 语料入库守卫
-├── docker/nginx-dev/             # 唯一入口：/api → api，其余 → web
-└── docker-compose.yml            # P4：nginx + web + api(2 worker) + postgres + redis + qdrant + embedding
+├── services/
+│   ├── gateway/                  # Spring Cloud Gateway：JWT / 限流 / 熔断 / 灰度 / trace 头
+│   └── business/                 # Spring Boot：学习计划 / 任务 / 通知 / outbox worker（Flyway）
+├── .github/workflows/ci.yml      # CI：后端 / 集成 / Java 网关 / Java 业务 / 前端 / compose + promtool / 语料红线
+├── docker/nginx-dev/             # 入口（默认 / P5 单机）；HA 用 docker/nginx-ha/
+├── docker-compose.yml            # P4 默认：nginx + web + api(2 worker) + postgres + redis + qdrant + embedding
+├── docker-compose.p5.yml         # P5 叠加：网关 + 业务 + worker / relay + Kafka（单机）
+├── docker-compose.ha.yml         # P5 HA：单机多实例 + Redis Sentinel + PG 主从 + Kafka 3 broker
+└── docker-compose.obs.yml        # 观测栈：Prometheus / Grafana / OTel + Jaeger / exporters
 ```
 
 ### 2.1 系统拓扑（默认形态）
@@ -52,5 +58,8 @@ marda/
 ![系统拓扑](../assets/diagrams/spec-system-topology.png)
 
 *图：P4 默认形态。实线为同步依赖，虚线为外部调用（失败走确定性兜底）。*
+
+> P5 形态（Java 网关 / 学习计划业务 / Kafka 事件链 / 单机多实例 HA）见
+> [P5-Java业务](../p5/P5-Java业务.md) §7–§10。
 
 **依赖**：后端 fastapi / uvicorn / sse-starlette / langgraph==1.2.11 / langchain==1.4.0 / langgraph-checkpoint-sqlite==3.1.1 / langgraph-checkpoint-postgres==3.1.0（P4）/ psycopg[binary] + psycopg-pool（P4）/ redis（P4）/ openai SDK / pydantic(+settings) / tenacity / httpx / qdrant-client / pypdf / pyjwt / python-multipart / weasyprint + jinja2 / langfuse==4.9.1 / edge-tts + websockets。评测依赖（ragas 等）与 `mcp>=2,<3` 在 dev 组，容器 `uv sync --no-dev` 不进镜像。前端 next@15 / react 19 / tailwindcss v4 / shadcn-ui / framer-motion / recharts / @monaco-editor/react + monaco-editor。
