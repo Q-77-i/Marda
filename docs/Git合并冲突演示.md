@@ -8,7 +8,7 @@
 
 ## 演示配置行
 
-环境配置：BASELINE = 初始版本（main 与功能分支的共同祖先）
+环境配置：FEATURE_BRANCH = 功能分支修改（新增灰度开关 feature_flag = true）
 
 ## 说明
 
