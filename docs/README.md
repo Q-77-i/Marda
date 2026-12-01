@@ -12,7 +12,7 @@
 | [ops/P4-生产化.md](ops/P4-生产化.md) | 生产化：多 worker + PG + Redis、迁移、备份、已知边界 |
 | [ops/HA-演练.md](ops/HA-演练.md) | P5-J6 高可用：单机多实例、故障演练、失败语义与边界 |
 | [p5/README.md](p5/README.md) | P5 业务背景：为什么从面试诊断延伸到学习执行 |
-| [p5/P5-Java业务.md](p5/P5-Java业务.md) | P5 评估稿：B / C 方案、边界、里程碑、SLO |
+| [p5/P5-Java业务.md](p5/P5-Java业务.md) | P5 执行记录：B / C 方案、边界、里程碑、SLO、验收 |
 | [p5/contracts/](p5/contracts/) | P5 公开契约：OpenAPI 骨架 + 事件 JSON Schema |
 | [里程碑](里程碑.md) | 每个阶段做了什么、关键决策与验证证据 |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | 本地开发、分支、Issue / PR、项目角色与贡献 |
@@ -32,7 +32,7 @@ docs/
   里程碑.md
   spec/              # SPEC 索引 + §1–§12 正文
   ops/               # 生产化 / 运维文档
-  p5/                # P5 公开文档（README / 评估稿 / contracts）
+  p5/                # P5 公开文档（README / 执行记录 / contracts）
   assets/            # 图片与架构图
   private/           # 本地私有，gitignore
   题库/               # 本地题库，gitignore
