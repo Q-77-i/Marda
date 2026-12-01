@@ -15,18 +15,30 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 HA="docker compose -f $ROOT/docker-compose.ha.yml -p marda-ha"
+PG_USER="${POSTGRES_USER:-marda}"
+PG_DB="${POSTGRES_DB:-marda}"
 
 echo "== 0. 停主前：写 RPO 探针并等副本追平 =="
-$HA exec -T postgres-primary psql -U marda -d marda -v ON_ERROR_STOP=1 -c "
+$HA exec -T postgres-primary psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 -c "
 create table if not exists ha_rpo_probe(ts timestamptz not null default now(), note text);
 insert into ha_rpo_probe(note) values ('before-failover');" >/dev/null
+lag=""
+lag_ok=0
 for _ in $(seq 1 30); do
-  lag=$($HA exec -T postgres-primary psql -U marda -d postgres -tAc \
+  lag=$($HA exec -T postgres-primary psql -U "$PG_USER" -d postgres -tAc \
     "select coalesce(extract(epoch from replay_lag)::int, 0) from pg_stat_replication limit 1" | tr -d '[:space:]')
-  [ -n "$lag" ] && [ "$lag" -le 1 ] && break
+  if [ -n "$lag" ] && [ "$lag" -le 1 ]; then
+    lag_ok=1
+    break
+  fi
   sleep 1
 done
 echo "replay_lag=${lag:-unknown}s"
+# 异步复制不承诺 RPO=0：副本没追平就停主，探针行可能还没复制过去却照样「提升成功」。
+if [ "$lag_ok" != "1" ]; then
+  echo "副本未在 30s 内追平（replay_lag=${lag:-unknown}s > 1s）：拒绝停主" >&2
+  exit 1
+fi
 
 echo "== 1. 停主库 =="
 t0=$(python3 -c 'import time; print(time.time())')
@@ -36,7 +48,7 @@ echo "postgres-primary stopped"
 echo "== 2. 提升从库 =="
 $HA exec -T -u postgres postgres-replica pg_ctl promote -D /var/lib/postgresql/data
 for _ in $(seq 1 30); do
-  recovery=$($HA exec -T postgres-replica psql -U marda -d postgres -tAc "select pg_is_in_recovery()" | tr -d '[:space:]')
+  recovery=$($HA exec -T postgres-replica psql -U "$PG_USER" -d postgres -tAc "select pg_is_in_recovery()" | tr -d '[:space:]')
   [ "$recovery" = "f" ] && break
   sleep 1
 done
@@ -44,17 +56,19 @@ done
 echo "postgres-replica promoted"
 
 echo "== 3. 应用重指到新主库（PG_HOST=postgres-replica） =="
+# 只重建**本来就在跑**的实例：core-only 演练不把 agent / events profile 意外拉起。
 # --no-deps：旧主库已停，不能再去等 postgres-primary: service_healthy。
+running=$($HA --profile agent --profile events ps --status running --services 2>/dev/null || true)
+services="business-1 business-2"
+for svc in api-1 api-2 worker-1 worker-2 relay-1 relay-2; do
+  # 不写成 `grep && services=...`：`set -e` 下 grep 不命中会让脚本直接退出。
+  if echo "$running" | grep -qx "$svc"; then
+    services="$services $svc"
+  fi
+done
 PG_HOST=postgres-replica $HA --profile agent --profile events up -d --no-deps --force-recreate \
-  business-1 business-2 api-1 api-2 >/dev/null
-# 事件侧若在跑，也一并重指（没跑就跳过，避免把 events profile 意外拉起）
-running=$($HA --profile events ps --status running --services 2>/dev/null || true)
-if echo "$running" | grep -q '^worker-1$'; then
-  PG_HOST=postgres-replica $HA --profile events up -d --no-deps --force-recreate worker-1 worker-2 >/dev/null
-fi
-if echo "$running" | grep -q '^relay-1$'; then
-  PG_HOST=postgres-replica $HA --profile events up -d --no-deps --force-recreate relay-1 relay-2 >/dev/null
-fi
+  $services >/dev/null
+echo "recreated: $services"
 
 echo "== 4. 等应用 readiness =="
 ready=0
@@ -74,20 +88,35 @@ print(f"RTO（停主 → business readiness 200）= {float(sys.argv[2]) - float(
 PY
 
 echo "== 4b. 等 agent readiness（checkpoint 库也在新主库） =="
-for p in 8101 8102; do
-  ok=0
-  for _ in $(seq 1 90); do
-    code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$p/readyz" || true)
-    [ "$code" = "200" ] && { ok=1; break; }
-    sleep 1
+# /readyz 只查业务库 + checkpoint 库；api 起来不代表检索链路可用。
+# Qdrant / embedding 不是 PG 依赖，脚本不重建它们，但必须确认它们仍在跑。
+if echo "$services" | grep -q 'api-1'; then
+  for svc in qdrant embedding; do
+    echo "$running" | grep -qx "$svc" || {
+      echo "api 在跑但 $svc 不在跑：面试检索链路不完整，拒绝判定恢复成功" >&2
+      exit 2
+    }
   done
-  [ "$ok" = "1" ] || { echo "api:${p} 未恢复 readyz" >&2; exit 2; }
-done
-echo "agent readiness ok"
+  for pair in "api-1:8101" "api-2:8102"; do
+    svc="${pair%%:*}"
+    p="${pair##*:}"
+    echo "$services" | grep -q "$svc" || continue
+    ok=0
+    for _ in $(seq 1 90); do
+      code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$p/readyz" || true)
+      [ "$code" = "200" ] && { ok=1; break; }
+      sleep 1
+    done
+    [ "$ok" = "1" ] || { echo "api:${p} 未恢复 readyz" >&2; exit 2; }
+  done
+  echo "agent readiness ok"
+else
+  echo "api 未运行（core-only 演练）：跳过 agent readiness"
+fi
 
 echo "== 5. RPO 探针 =="
-$HA exec -T postgres-replica psql -U marda -d marda -c "select count(*) as rpo_probe_rows from ha_rpo_probe;"
+$HA exec -T postgres-replica psql -U "$PG_USER" -d "$PG_DB" -c "select count(*) as rpo_probe_rows from ha_rpo_probe;"
 echo "== 6. 数据与报告可读性（真实数据副本） =="
-uid=$($HA exec -T postgres-replica psql -U marda -d marda -tAc "select id from users limit 1" | tr -d '[:space:]')
+uid=$($HA exec -T postgres-replica psql -U "$PG_USER" -d "$PG_DB" -tAc "select id from users limit 1" | tr -d '[:space:]')
 echo "user=$uid"
 echo "提示：旧主库保持停止；如需恢复原形态，重建 HA 数据卷并重跑 scripts/ha/seed.sh。"

@@ -35,14 +35,32 @@ from app.graph.state import InterviewState, Phase
 def parse_resume(payload: Any) -> tuple[str, list[str]]:
     """resume 载荷 → (文本, 图片 id 列表)（纯函数，可单测）。
 
-    P2-M6：无图消息仍是裸字符串（与接入前逐字同形），带图消息是
-    `{"content": ..., "images": [...]}`——两种形状都要接住。
+    P2-M6 起：没有额外字段的消息仍是裸字符串；带图/语音/客户端轮次 id 的消息是
+    `{"content": ..., ...}`——两种形状都要接住（本函数只取文本与图）。
     """
     if isinstance(payload, dict):
         content = str(payload.get("content") or "")
         images = [item for item in (payload.get("images") or []) if isinstance(item, str)]
         return content, images
     return (str(payload) if payload else ""), []
+
+
+def parse_client_message_id(payload: Any) -> str:
+    """resume 载荷 → 客户端轮次 id（P5-J9 恢复对账用，纯函数）。
+
+    只接受 1–64 位的 `[A-Za-z0-9._-]`；脏值返回空串（按旧形状处理）。
+    它不是安全边界，只是「同一用户连发相同文本」时区分两轮的依据。
+    """
+    if not isinstance(payload, dict):
+        return ""
+    value = payload.get("client_message_id")
+    if not isinstance(value, str) or not value:
+        return ""
+    if len(value) > 64:
+        return ""
+    if any(not (ch.isalnum() or ch in "._-") for ch in value):
+        return ""
+    return value
 
 
 def parse_speech(payload: Any) -> dict | None:
@@ -74,6 +92,8 @@ def pause_node(state: InterviewState) -> dict:
     return {
         "user_input": content,
         "current_images": images,
+        # 每条消息覆盖：用户消息落 chat_history 时带上它（P5-J9 恢复对账）
+        "current_client_message_id": parse_client_message_id(payload),
         # 文字消息会把它覆盖成 None：上一轮的语音指标不能重复计入下一题（M16）
         "current_speech": parse_speech(payload),
     }

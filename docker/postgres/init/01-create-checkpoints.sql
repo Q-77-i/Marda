@@ -5,4 +5,4 @@
 -- 「删一个用户的报告」互相牵连；备份与恢复的粒度也对不上。
 --
 -- 只在数据卷**首次初始化**时执行（PG 官方镜像的 initdb.d 机制）。
-CREATE DATABASE marda_checkpoints OWNER marda;
+CREATE DATABASE marda_checkpoints;  -- owner = current_user（POSTGRES_USER，支持自定义）

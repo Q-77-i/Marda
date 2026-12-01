@@ -4,6 +4,8 @@
 - **不提交消费位点**：消息留在 DLQ，重放可重复执行（消费者靠 processed_event 去重）；
 - 默认 `--dry-run`：先看清有多少条、event_id 是什么，再决定是否真发；
 - 只做「原样重投」，不修改 payload；修数据请先走人工流程。
+- `notification.requested` 的通知行是 dead 也会再投一次（business 侧重放语义）：
+  修好根因后重放能恢复；仍失败的会再走 retry topic 并回到 DLQ。
 
 用法：
   backend/.venv/bin/python backend/scripts/replay_dlq.py \

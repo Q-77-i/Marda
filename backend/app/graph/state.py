@@ -189,6 +189,9 @@ class InterviewState(BaseModel):
     # 本轮用户消息的语音计数（M16）：pause 节点写入；文字消息会覆盖成 None，
     # 防止上一轮的指标被重复计入下一题。由 judge 节点并入 current_question.speech
     current_speech: dict | None = None
+    # 本轮用户消息的客户端轮次 id（P5-J9）：pause 节点写入，用户消息落 chat_history
+    # 时带上；同文本两轮的重发对账靠它区分（空 = 旧客户端/旧 checkpoint）
+    current_client_message_id: str = ""
     closing_question_count: int = 0
     chat_history: list[dict] = []
     report: dict | None = None
@@ -201,7 +204,12 @@ class InterviewState(BaseModel):
 
 
 def add_history(
-    state: InterviewState, role: str, content: str, *, image_ids: list[str] | None = None
+    state: InterviewState,
+    role: str,
+    content: str,
+    *,
+    image_ids: list[str] | None = None,
+    client_message_id: str = "",
 ) -> None:
     """追加对话历史（原地，节点显式返回该字段）。**不截断**。
 
@@ -217,6 +225,9 @@ def add_history(
     entry: dict = {"role": role, "content": content}
     if image_ids:
         entry["image_ids"] = list(image_ids)
+    if client_message_id:
+        # 只出现在有值的用户消息上；旧客户端/旧场次形状逐字不变
+        entry["client_message_id"] = client_message_id
     state.chat_history.append(entry)
 
 

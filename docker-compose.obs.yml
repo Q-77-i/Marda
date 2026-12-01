@@ -103,8 +103,9 @@ services:
   redis-exporter:
     image: oliver006/redis_exporter:v1.66.0
     restart: unless-stopped
-    environment:
-      REDIS_ADDR: redis://redis-master:6379
+    # 多目标模式：Prometheus 用 /scrape?target=... 逐实例抓，不再钉死某个实例。
+    # Sentinel 提升副本后，新主仍然在被抓取的三个地址里（旧主停掉只是少一个目标）。
+    command: ["--redis.addr="]
     ports:
       - "127.0.0.1:9121:9121"
     networks:

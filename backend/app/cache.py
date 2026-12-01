@@ -58,6 +58,8 @@ class Cache(Protocol):
 
     async def delete(self, key: str) -> None: ...
 
+    async def invalidate(self, key: str) -> None: ...
+
     async def get_or_load(
         self,
         key: str,
@@ -154,6 +156,40 @@ class BaseCache:
             if lookup.outcome is CacheOutcome.BYPASS:
                 break
         return CacheLookup(await loader(), CacheOutcome.MISS)
+
+    async def invalidate(self, key: str) -> None:
+        """写/删成功后的失效：必须与单飞 loader 互斥。
+
+        单纯 delete 有一个竞态窗口：loader 已经查到旧值（空），finalize 提交并删除
+        缓存，随后 loader 仍会把旧值写回去——报告刚生成却 404 到空值 TTL 结束。
+        这里先抢同一把单飞锁；抢不到（loader 在跑）就等它写完再删。
+        锁原语不可用/等超时只做最后一次删除，TTL 仍是最终边界。
+        """
+        token = uuid.uuid4().hex
+        acquired = await self._try_lock(key, token)
+        if acquired:
+            try:
+                await self.delete(key)
+            finally:
+                await self._unlock(key, token)
+            return
+        if acquired is None:
+            await self.delete(key)
+            return
+        deadline = time.monotonic() + self._lock_wait_s
+        while time.monotonic() < deadline:
+            await asyncio.sleep(self._poll_s)
+            token = uuid.uuid4().hex
+            acquired = await self._try_lock(key, token)
+            if acquired:
+                try:
+                    await self.delete(key)
+                finally:
+                    await self._unlock(key, token)
+                return
+            if acquired is None:
+                break
+        await self.delete(key)
 
     async def _try_lock(self, key: str, token: str) -> bool | None:
         raise NotImplementedError
@@ -346,6 +382,9 @@ class NoopCache(BaseCache):
         return None
 
     async def delete(self, key: str) -> None:
+        return None
+
+    async def invalidate(self, key: str) -> None:
         return None
 
     async def close(self) -> None:

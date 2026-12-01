@@ -150,8 +150,13 @@ def existing_public_count(db_path: Path) -> int:
             return conn.execute(
                 "SELECT COUNT(*) FROM questions WHERE user_id IS NULL"
             ).fetchone()[0]
-        except sqlite3.OperationalError:  # 拆表前的老库没有 user_id 列
-            return 0
+        except sqlite3.OperationalError:
+            # 拆表前的老库没有 user_id 列：那时全部题都是公共题，按全表计数。
+            # 返回 0 会把护栏关掉——输入指错文件时整批删除公共题（P5-J9 审计）。
+            try:
+                return conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
+            except sqlite3.OperationalError:
+                return 0
 
 
 def check_scale_guard(incoming: int, existing: int, *, force: bool = False) -> None:

@@ -47,7 +47,13 @@ export type ErrorEvent = { code: string; message: string; retryable?: boolean };
 export type DegradedEvent = { reason: string };
 
 /** 图片通道（P2-M6）：user 条目可带 image_ids（无图时该键不出现，老场次天然兼容）。 */
-export type ChatMessage = { role: "user" | "assistant"; content: string; image_ids?: string[] };
+export type ChatMessage = {
+  role: "user" | "assistant";
+  content: string;
+  image_ids?: string[];
+  /** 客户端轮次 id（P5-J9）：同一用户连发相同文本时，恢复对账靠它区分两轮。 */
+  client_message_id?: string;
+};
 
 export type Session = {
   interview_id: string;
@@ -275,19 +281,27 @@ export async function createInterview(
 }
 
 /**
- * 发送候选人消息的请求体（P2-M6 图 + M16 语音指标）。
+ * 发送候选人消息的请求体（P2-M6 图 + M16 语音指标 + P5-J9 轮次 id）。
  *
- * **无图无语音时仍是 `{content}`**——接入前的形状逐字不变；有值才加键。
- * 纯函数导出给 vitest 钉死四种形状，避免以后改坏老路径。
+ * 无图无语音**且没有轮次 id** 时仍是 `{content}`（旧形状）；新客户端总会带
+ * `client_message_id`，它只用于失败重发的对账，不改变服务端消息语义。
+ * 纯函数导出给 vitest 钉死形状，避免以后改坏老路径。
  */
 export function messageBody(
   content: string,
   images: string[] = [],
   speech?: SpeechCounters | null,
-): { content: string; images?: string[]; speech?: SpeechCounters } {
-  const body: { content: string; images?: string[]; speech?: SpeechCounters } = { content };
+  clientMessageId?: string,
+): { content: string; images?: string[]; speech?: SpeechCounters; client_message_id?: string } {
+  const body: {
+    content: string;
+    images?: string[];
+    speech?: SpeechCounters;
+    client_message_id?: string;
+  } = { content };
   if (images.length > 0) body.images = images;
   if (speech) body.speech = speech;
+  if (clientMessageId) body.client_message_id = clientMessageId;
   return body;
 }
 
@@ -300,12 +314,14 @@ export async function sendMessage(
   images: string[] = [],
   /** 语音指标（M16）：本稿的原始计数；纯手打消息不传 */
   speech?: SpeechCounters | null,
+  /** 客户端轮次 id（P5-J9）：重试复用同一个，恢复对账据此区分同文本两轮 */
+  clientMessageId?: string,
   /** 离开面试间时中断流：不中断的话 SSE 与 TTS 会在别的页面继续跑 */
   signal?: AbortSignal,
 ): Promise<void> {
   await postSSE(
     `/api/interviews/${interviewId}/messages`,
-    messageBody(content, images, speech),
+    messageBody(content, images, speech, clientMessageId),
     onEvent,
     signal,
   );

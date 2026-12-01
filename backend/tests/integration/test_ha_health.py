@@ -30,3 +30,21 @@ async def test_readyz_业务库不可用时503(client, monkeypatch):
     response = await client.get("/readyz")
     assert response.status_code == 503
     assert response.json() == {"status": "unready"}
+
+
+async def test_readyz_资产检查失败时503(client, monkeypatch):
+    """HA api 打开 READINESS_CHECK_ASSETS：检索资产不可用时不能报 ready。"""
+    from app import service as service_module
+    from app.main import app as fastapi_app
+
+    async def _boom(settings):
+        raise RuntimeError("qdrant down")
+
+    monkeypatch.setattr(service_module, "_assets_ready", _boom)
+    monkeypatch.setattr(
+        fastapi_app.state.service._settings, "readiness_check_assets", True
+    )
+
+    response = await client.get("/readyz")
+    assert response.status_code == 503
+    assert response.json() == {"status": "unready"}

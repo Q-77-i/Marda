@@ -59,6 +59,36 @@ describe("reconcile", () => {
   });
 });
 
+describe("reconcile · 客户端轮次 id（P5-J9）", () => {
+  it("连发相同文本：上一轮已入账、本轮没送到 → 重发", () => {
+    const first = { role: "user" as const, content: "好的", client_message_id: "a1" };
+    const s = session([题目(), first], false);
+    const second: PendingTurn = {
+      text: "好的",
+      baseline: 1,
+      clientMessageId: "b2",
+    };
+
+    // 只看文本会误判成「已入账」而把第二次回答静默丢掉
+    expect(reconcile(second, s)).toBe("resend");
+  });
+
+  it("本轮 id 命中服务端末条 → 已入账，只重建列表", () => {
+    const banked = {
+      role: "user" as const,
+      content: "好的",
+      client_message_id: "b2",
+    };
+    const s = session([题目(), banked, 题目("追问")], false);
+    expect(reconcile({ text: "好的", baseline: 1, clientMessageId: "b2" }, s)).toBe("resync");
+  });
+
+  it("服务端是旧版本不带 id → 退回文本比较（向后兼容）", () => {
+    const s = session([题目(), 我说(pending.text), 题目("追问")], false);
+    expect(reconcile({ ...pending, clientMessageId: "b2" }, s)).toBe("resync");
+  });
+});
+
 describe("reconcile · 图片通道（P2-M6）", () => {
   it("带图的作答同样按文本对账（image_ids 不影响判据）", () => {
     const 带图 = { role: "user" as const, content: "见截图", image_ids: ["a".repeat(32)] };

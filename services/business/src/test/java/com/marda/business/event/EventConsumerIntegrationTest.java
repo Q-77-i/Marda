@@ -261,6 +261,26 @@ class EventConsumerIntegrationTest {
     }
 
     @Test
+    void dead_notification_is_replayable() {
+        Notification notification = pendingNotification("dead_replay");
+        notifications.markDead(notification.id());
+        doNothing().when(sender).send(any());
+
+        // DLQ 人工重投 → 事件再次进入 deliver；dead 若是终态且直接 return，
+        // 重放会静默无效（processed_event 在失败事务里已回滚，事件本身能再次进来）。
+        delivery.deliver(
+                UUID.randomUUID(),
+                new NotificationRequestedPayload(
+                        notification.id().toString(), USER, "in_app",
+                        notification.template(), notification.idempotencyKey()));
+
+        assertThat(jdbc.sql("SELECT status FROM notification WHERE id = CAST(:id AS uuid)")
+                .param("id", notification.id().toString())
+                .query(String.class).single()).isEqualTo("sent");
+        verify(sender).send(any());
+    }
+
+    @Test
     void dlt_handler_marks_notification_dead() throws Exception {
         Notification notification = pendingNotification("dlq_dead");
 

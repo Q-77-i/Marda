@@ -17,30 +17,41 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BACKUP_DIR="${BACKUP_DIR:-../data/backups}"
+# 默认锚在仓库根：从仓库根跑时，相对的 ../data/backups 会落到仓库外（P5-J9 审计）。
+BACKUP_DIR="${BACKUP_DIR:-$REPO_ROOT/data/backups}"
 KEEP="${KEEP:-7}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 PG_DUMP_MODE="${PG_DUMP_MODE:-host}"
 PG_SERVICE="${PG_SERVICE:-postgres}"
 PG_USER="${PG_USER:-marda}"
 mkdir -p "$BACKUP_DIR"
+# pg_dump 失败时不能让 0 字节文件冒充「最近一份备份」；写 .part，校验后再改名。
+trap 'rm -f "$BACKUP_DIR"/*.part' EXIT
 
 dump_one() {
   local name="$1" url="$2" db="${3:-}"
   local out="${BACKUP_DIR}/${name}_${STAMP}.dump"
+  local tmp="${out}.part"
+  rm -f "$tmp"
   if [ "$PG_DUMP_MODE" = "docker" ]; then
     [ -n "$db" ] || { echo "跳过 $name（docker 模式缺 db 名）"; return 0; }
     echo "备份 $name → $out（容器 $PG_SERVICE 内 pg_dump）"
     docker compose --project-directory "$REPO_ROOT" -f "$REPO_ROOT/docker-compose.yml" \
-      exec -T "$PG_SERVICE" pg_dump -U "$PG_USER" --format=custom --no-owner --no-acl -d "$db" > "$out"
+      exec -T "$PG_SERVICE" pg_dump -U "$PG_USER" --format=custom --no-owner --no-acl -d "$db" > "$tmp"
   else
     if [ -z "$url" ]; then
       echo "跳过 $name（未配置连接串）"
       return 0
     fi
     echo "备份 $name → $out"
-    pg_dump --format=custom --no-owner --no-acl "$url" > "$out"
+    pg_dump --format=custom --no-owner --no-acl "$url" > "$tmp"
   fi
+  if [ ! -s "$tmp" ]; then
+    rm -f "$tmp"
+    echo "备份 $name 失败：pg_dump 没有输出（保留原文件不动）" >&2
+    return 1
+  fi
+  mv "$tmp" "$out"
   echo "  $(du -h "$out" | cut -f1)"
 }
 

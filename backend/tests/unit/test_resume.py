@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.graph.graph import parse_resume, parse_speech
+from app.graph.graph import parse_client_message_id, parse_resume, parse_speech
 
 
 def test_裸字符串_纯文本路径逐字不变():
@@ -22,6 +22,23 @@ def test_字典载荷_缺字段与脏值容错():
     assert parse_resume({"images": ["a" * 32]}) == ("", ["a" * 32])
     # 非字符串项被丢弃（载荷只可能由服务层构造，这里是防御）
     assert parse_resume({"content": "x", "images": [1, "b" * 32]}) == ("x", ["b" * 32])
+
+
+# ---- 客户端轮次 id（P5-J9）：重复文本的对账依据 ----
+
+
+def test_客户端轮次id_合法():
+    assert parse_client_message_id(
+        {"content": "回答", "client_message_id": "turn-abc_123"}
+    ) == "turn-abc_123"
+    assert parse_client_message_id("裸字符串") == ""
+
+
+def test_客户端轮次id_脏值丢弃():
+    assert parse_client_message_id({"client_message_id": 123}) == ""
+    assert parse_client_message_id({"client_message_id": ""}) == ""
+    assert parse_client_message_id({"client_message_id": "x" * 65}) == ""
+    assert parse_client_message_id({"client_message_id": "有 空格"}) == ""
 
 
 # ---- 语音指标（M16）：六个非负整数字段，形状不对就整份丢弃 ----

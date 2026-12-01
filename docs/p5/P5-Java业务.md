@@ -604,7 +604,7 @@ agent = 2 api（每容器 1 uvicorn worker）+ Qdrant + embedding；events = 3 K
 | --- | --- | --- |
 | 服务拆分 | **不新增服务**；四进程边界 + business 包内模块化 | 按数据所有权/失败域拆；再拆只会增加序列化与一致性成本 |
 | 多实例 | 每服务 2 实例；nginx upstream + 被动摘流 + drain 脚本；gateway→business 用 `lb://business` + SimpleDiscoveryClient + 2s 健康检查 | nginx 开源版无主动探活；静态实例列表不引注册中心 |
-| 优雅下线 | Java `server.shutdown=graceful`；uvicorn `--timeout-graceful-shutdown 30`；Python `/readyz` 只查 PG | readiness 摘流；Redis 故障不应把整个 API 摘掉 |
+| 优雅下线 | Java `server.shutdown=graceful`；uvicorn `--timeout-graceful-shutdown 30`；Python `/readyz` 默认只查 PG，HA api 另查题库/Qdrant/embedding | readiness 摘流；Redis 故障不应把整个 API 摘掉 |
 | 会话锁 | TTL 30s + 心跳 10s；Sentinel 下取锁 `WAIT 2`；409 带 `Retry-After` | 锁的 TTL 只管进程崩溃后的释放；`WAIT 2` 保证切换后任意被提升副本都带锁 |
 | Redis | Sentinel 1 主 2 从 3 哨兵；缓存/限流 fail open，锁 fail closed | 切换后首请求可能 503（锁），重试恢复；缓存可丢 |
 | Kafka | 3 broker KRaft、6 分区、RF=3、minISR=2、CooperativeStickyAssignor；topic 预建 | broker 宕机不丢；协作式再均衡避免 stop-the-world |

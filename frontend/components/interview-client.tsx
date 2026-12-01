@@ -62,7 +62,7 @@ import { degradedNotice } from "@/lib/degrade";
 import { SpeechAccumulator, type SpeechCounters } from "@/lib/expression";
 import { progressLabel } from "@/lib/format";
 import { compressImage, uploadImage } from "@/lib/image-client";
-import { reconcile, type PendingTurn } from "@/lib/recovery";
+import { newClientMessageId, reconcile, type PendingTurn } from "@/lib/recovery";
 import { ATTACH_HINT, ATTACH_TITLE, IMAGE_ACCEPT, pickError } from "@/lib/vision";
 import {
   UnauthorizedError,
@@ -881,9 +881,14 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
       appendUser: boolean,
       images: string[] = [],
       speech?: SpeechCounters,
+      /** 重发时传上一轮的 id；新发送不传，这里生成一次并被重试复用 */
+      clientMessageId?: string,
     ) => {
       const text = content.trim();
       if (!text || busyRef.current) return;
+      // 用户提交回答 = 主动打断播报：新问题排队播完上一题会拖到用户已作答之后。
+      speakerRef.current?.stop();
+      const turnId = clientMessageId ?? newClientMessageId();
       // 发送前本地已有的候选人气泡数 = 服务端用户消息条数的下限（对账基准）
       const baseline = messagesRef.current.filter((m) => m.role === "user").length;
       busyRef.current = true;
@@ -904,6 +909,7 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
           baseline,
           images: images.length > 0 ? images : undefined,
           speech,
+          clientMessageId: turnId,
         };
         applyPending(turn);
         void reconcileFailure(turn);
@@ -924,6 +930,7 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
           }),
           images,
           speech,
+          turnId,
           streamAbort.signal,
         );
       } catch (err) {
@@ -967,7 +974,13 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
   const flushPending = (noticeText: string): boolean => {
     const stuck = pendingRef.current;
     if (!stuck) return false;
-    void submit(stuck.text, false, stuck.images ?? [], stuck.speech);
+    void submit(
+      stuck.text,
+      false,
+      stuck.images ?? [],
+      stuck.speech,
+      stuck.clientMessageId,
+    );
     setNotice(noticeText);
     return true;
   };
@@ -1042,7 +1055,13 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
     if (!stuck) return;
     setNotice(null);
     // appendUser=false：气泡已经在列表里；speech 跟着重发，别把重试变成「没说过话」
-    void submit(stuck.text, false, stuck.images ?? [], stuck.speech);
+    void submit(
+      stuck.text,
+      false,
+      stuck.images ?? [],
+      stuck.speech,
+      stuck.clientMessageId,
+    );
   };
 
   const finished = reportReady;

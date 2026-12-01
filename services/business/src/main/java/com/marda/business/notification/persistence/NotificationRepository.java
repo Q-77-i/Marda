@@ -108,7 +108,8 @@ public class NotificationRepository {
                 SET status = 'failed',
                     retry_count = retry_count + 1,
                     next_retry_at = :nextRetryAt
-                WHERE id = :id AND status IN ('pending', 'failed')
+                -- dead 也接受失败计数：DLQ 重放再次失败时要能继续走 retry topic
+                WHERE id = :id AND status IN ('pending', 'failed', 'dead')
                 """)
                 .param("nextRetryAt", Timestamp.from(nextRetryAt))
                 .param("id", id)

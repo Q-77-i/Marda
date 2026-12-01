@@ -165,9 +165,14 @@ export class Speaker {
   private prepared: { text: string; audio: HTMLAudioElement } | null = null;
   private generation = 0;
   private preparing = false;
-  private streamActive = false;
-  private firstStarted = false;
-  private streamBuffer = "";
+  /**
+   * 未结算的流式消息（P5-J9）。后端在同一节点里**先把两条消息的分片都发完，
+   * 节点结束才按序发两条终稿**（见 stream-render.ts）。所以不能用一个
+   * streamBuffer：第二条 delta_start 会覆盖第一条的剩余文本，终稿又按 FIFO 到达。
+   * - streams[0] 允许「首句提前合成」；
+   * - 后面的消息先攒着（它们的分片早于前一条的终稿），终稿到达时整段入队。
+   */
+  private streams: { buffer: string; started: boolean }[] = [];
   private browserUtterance: SpeechSynthesisUtterance | null = null;
   private browserSpeaking = false;
   private preferredVoiceName: string | null = null;
@@ -193,53 +198,66 @@ export class Speaker {
     this.preferredVoiceName = parseSavedVoice(name);
   }
 
-  /** 一次性播报整段（切换语音模式时播当前题）：首句立即合成，剩余接上。 */
+  /** 一次性播报整段（切换语音模式时播当前题）：打断在播内容，首句立即合成。 */
   speak(text: string): void {
     const payload = text.trim().slice(0, MAX_TEXT);
-    this.begin();
+    this.stop();
     if (!payload) return;
+    this.begin();
     this.push(payload);
     this.finish(payload);
   }
 
-  /** 一条面试官消息的流式起点：停掉上一段，准备接分句。 */
+  /**
+   * 一条面试官消息的流式起点：**不打断上一条**。
+   *
+   * 同一个节点可能连续下发两条助手消息（答错缓冲 + 题目），第二条的
+   * delta_start 不能把第一条已入队/在播的句子 stop 掉。真正的「用户打断播报」
+   * （开麦、提交回答、关语音）由调用方显式 stop()。
+   */
   begin(): void {
-    this.stop();
-    this.streamActive = true;
-    this.firstStarted = false;
-    this.streamBuffer = "";
+    this.streams.push({ buffer: "", started: false });
   }
 
-  /** 流式分片：首句一到标点就入队（开始 TTS），其余继续攒。 */
+  /** 流式分片：只有最早的未结算消息允许首句提前合成，其余先攒着等终稿。 */
   push(text: string): void {
-    if (!this.streamActive) return;
-    this.streamBuffer += text;
-    if (this.firstStarted) return;
-    const first = takeFirstSentence(this.streamBuffer);
+    const stream = this.streams[this.streams.length - 1];
+    if (!stream) return;
+    stream.buffer += text;
+    if (this.streams.length > 1 || stream.started) return;
+    const first = takeFirstSentence(stream.buffer);
     if (!first) return;
-    this.firstStarted = true;
-    this.streamBuffer = first.rest;
+    stream.started = true;
+    stream.buffer = first.rest;
     this.enqueue(first.sentence);
   }
 
-  /** 终稿：把剩余文本合成并接在首句后；没有流式起点则按一次性播报兜底。 */
+  /**
+   * 终稿：按 FIFO 结算最早一条未结算消息。
+   *
+   * 提前合成过的消息只补剩余分片；没提前合成的消息（排在别人后面）直接用
+   * 终稿全文——分片拼接与终稿可能差不可见空白，整段未播时以终稿为准。
+   * 没有未结算消息 = 旧后端/非流式，按一次性播报兜底。
+   */
   finish(text: string): void {
-    if (!this.streamActive) {
+    const stream = this.streams.shift();
+    if (!stream) {
       this.speak(text);
       return;
     }
-    const tail = this.streamBuffer.trim() || (!this.firstStarted ? text.trim() : "");
-    this.streamBuffer = "";
-    this.streamActive = false;
-    if (tail) this.enqueue(tail);
+    if (stream.started) {
+      const tail = stream.buffer.trim();
+      if (tail) this.enqueue(tail);
+    } else {
+      const whole = text.trim() || stream.buffer.trim();
+      if (whole) this.enqueue(whole);
+    }
     this.pump();
   }
 
   stop(): void {
     this.generation += 1;
-    this.streamActive = false;
-    this.firstStarted = false;
-    this.streamBuffer = "";
+    this.streams = [];
     this.queue = [];
     this.preparing = false;
     if (this.prepared) {

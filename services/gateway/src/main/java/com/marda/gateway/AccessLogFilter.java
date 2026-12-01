@@ -20,11 +20,20 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
+import java.util.regex.Pattern;
 
 @Component
 public class AccessLogFilter implements WebFilter, Ordered {
 
     private static final Logger log = LoggerFactory.getLogger(AccessLogFilter.class);
+    /** request_id 只接受这一形状：8–64 位字母数字与 . _ -（UUID / W3C trace id 都符合）。 */
+    private static final Pattern REQUEST_ID = Pattern.compile("[A-Za-z0-9._-]{8,64}");
+
+    static String requestIdOrNew(String candidate) {
+        return candidate != null && REQUEST_ID.matcher(candidate).matches()
+                ? candidate
+                : UUID.randomUUID().toString();
+    }
 
     private final ExecutorService executor;
     private final ObjectProvider<Tracer> tracerProvider;
@@ -43,10 +52,10 @@ public class AccessLogFilter implements WebFilter, Ordered {
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         long started = System.nanoTime();
         // J8：request_id 在最外层生成并写进请求头，下游（business / 日志）复用同一个值。
-        String headerRequestId = exchange.getRequest().getHeaders().getFirst("X-Request-Id");
-        String requestId = (headerRequestId == null || headerRequestId.isBlank())
-                ? UUID.randomUUID().toString()
-                : headerRequestId;
+        // 只采信形状合法的客户端值：任意超长/重复/带控制字符的值会污染日志关联，
+        // 并可能撑爆响应头（P5-J9 审计）。
+        String requestId = requestIdOrNew(
+                exchange.getRequest().getHeaders().getFirst("X-Request-Id"));
         ServerWebExchange mutated = exchange.mutate()
                 .request(exchange.getRequest().mutate()
                         .headers(headers -> headers.set("X-Request-Id", requestId))

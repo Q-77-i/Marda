@@ -215,6 +215,51 @@ def test_迁移脚本行数一致(tmp_path, pg):
 
 
 @requires_pg
+def test_旧库缺新增列也能迁移(pg, tmp_path):
+    """P5-J9 审计：旧 SQLite 库的 interviews 没有 interview_type/resume_id。
+
+    读列取交集、写列用全量会让占位符数与值数不一致 → 迁移失败并清空目标库。
+    修法是读写共用同一份「源里实际存在的列」。
+    """
+    import sqlite3
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    from migrate_sqlite_to_pg import migrate  # type: ignore
+
+    src = tmp_path / "old.sqlite3"
+    with sqlite3.connect(src) as conn:
+        conn.executescript(
+            "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT, password_hash TEXT, created_at TEXT);"
+            # P2-M11 之前的 interviews：没有 interview_type / resume_id
+            "CREATE TABLE interviews (id TEXT PRIMARY KEY, thread_id TEXT, user_id TEXT, position TEXT,"
+            " question_count INT, phase TEXT, difficulty TEXT, status TEXT,"
+            " started_at TEXT, ended_at TEXT);"
+            "CREATE TABLE answers (id INTEGER PRIMARY KEY AUTOINCREMENT, interview_id TEXT, question_id TEXT,"
+            " domain TEXT, difficulty TEXT, candidate_answer TEXT, followup_count INT, skipped INT,"
+            " score_json TEXT, created_at TEXT);"
+            "CREATE TABLE reports (id TEXT PRIMARY KEY, interview_id TEXT, payload TEXT, created_at TEXT);"
+            "CREATE TABLE resumes (id TEXT PRIMARY KEY, user_id TEXT, filename TEXT, text TEXT, parsed TEXT,"
+            " created_at TEXT);"
+        )
+        conn.execute("INSERT INTO users VALUES ('u1', 'alice', 'h', '2026-01-01T00:00:00+00:00')")
+        conn.execute(
+            "INSERT INTO interviews VALUES ('iv-old', 'iv-old', 'u1', 'Agent', 5, 'intro', 'L1',"
+            " 'finished', '2026-01-01T00:00:00+00:00', '2026-01-01T01:00:00+00:00')"
+        )
+        conn.commit()
+
+    counts = migrate(src, DSN, force=True)
+
+    assert counts["interviews"] == 1
+    row = db.get_interview(DSN, "iv-old")
+    assert row["position"] == "Agent"
+    assert row["interview_type"] is None  # 缺列 = 老场次语义（历史场次全是技术面）
+    assert row["resume_id"] is None
+
+
+@requires_pg
 def test_迁移后新场次能finalize_序列已重置(pg, tmp_path):
     """**迁移后新建一场并 finalize 不该主键冲突**。
 

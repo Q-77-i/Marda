@@ -28,6 +28,10 @@ services:
   embedding:
     build: ./backend/embedding_service
     restart: unless-stopped
+    environment:
+      # 与默认形态一致：权重已烤进镜像，禁止运行时回 HF Hub 检查/下载。
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
     ports:
       - "127.0.0.1:8091:8091"
     healthcheck:
@@ -80,7 +84,7 @@ services:
     image: nginx:1.27-alpine
     restart: unless-stopped
     volumes:
-      - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./docker/nginx-dev:/etc/nginx/conf.d:ro
     ports:
       - "${MARDA_PORT:-8080}:80"
     depends_on:
