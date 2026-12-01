@@ -15,6 +15,8 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 DEV="docker compose -f $ROOT/docker-compose.yml -p marda"
 HA="docker compose -f $ROOT/docker-compose.ha.yml -p marda-ha"
+PG_USER="${POSTGRES_USER:-marda}"
+PG_DB="${POSTGRES_DB:-marda}"
 
 echo "== 确保 dev postgres 已启动 =="
 $DEV up -d postgres >/dev/null
@@ -28,7 +30,7 @@ done
 DATABASES="marda marda_checkpoints marda_business"
 echo "== 校验 dev 库存在 =="
 for db in $DATABASES; do
-  exists=$($DEV exec -T postgres psql -U marda -d postgres -tAc \
+  exists=$($DEV exec -T postgres psql -U "$PG_USER" -d postgres -tAc \
     "select 1 from pg_database where datname='$db'" | tr -d '[:space:]')
   [ "$exists" = "1" ] || { echo "dev 缺少数据库 $db" >&2; exit 2; }
 done
@@ -36,19 +38,19 @@ done
 echo "== 复制到 HA 主库（drop / create / dump | restore） =="
 for db in $DATABASES; do
   echo "-- $db"
-  $HA exec -T postgres-primary psql -U marda -d postgres -v ON_ERROR_STOP=1 -c \
+  $HA exec -T postgres-primary psql -U "$PG_USER" -d postgres -v ON_ERROR_STOP=1 -c \
     "select pg_terminate_backend(pid) from pg_stat_activity where datname='$db' and pid <> pg_backend_pid();" >/dev/null
-  $HA exec -T postgres-primary psql -U marda -d postgres -v ON_ERROR_STOP=1 -c \
+  $HA exec -T postgres-primary psql -U "$PG_USER" -d postgres -v ON_ERROR_STOP=1 -c \
     "drop database if exists $db;" >/dev/null
-  $HA exec -T postgres-primary psql -U marda -d postgres -v ON_ERROR_STOP=1 -c \
-    "create database $db owner marda;" >/dev/null
-  $DEV exec -T postgres pg_dump -U marda -d "$db" --no-owner --no-privileges \
-    | $HA exec -T postgres-primary psql -U marda -d "$db" -v ON_ERROR_STOP=1 >/dev/null
+  $HA exec -T postgres-primary psql -U "$PG_USER" -d postgres -v ON_ERROR_STOP=1 -c \
+    "create database $db owner \"$PG_USER\";" >/dev/null
+  $DEV exec -T postgres pg_dump -U "$PG_USER" -d "$db" --no-owner --no-privileges \
+    | $HA exec -T postgres-primary psql -U "$PG_USER" -d "$db" -v ON_ERROR_STOP=1 >/dev/null
 done
 
 echo "== 等副本追平 =="
 for _ in $(seq 1 60); do
-  lag=$($HA exec -T postgres-primary psql -U marda -d postgres -tAc \
+  lag=$($HA exec -T postgres-primary psql -U "$PG_USER" -d postgres -tAc \
     "select coalesce(extract(epoch from replay_lag)::int, 0) from pg_stat_replication limit 1" | tr -d '[:space:]')
   [ -n "$lag" ] && [ "$lag" -le 1 ] && break
   sleep 1
@@ -58,9 +60,9 @@ echo "== 行数对照（dev vs HA primary vs HA replica） =="
 for db in marda marda_business; do
   if [ "$db" = "marda" ]; then tables="users interviews answers reports"; else tables="learning_plan learning_task notification business_outbox"; fi
   for t in $tables; do
-    a=$($DEV exec -T postgres psql -U marda -d "$db" -tAc "select count(*) from $t" | tr -d '[:space:]')
-    b=$($HA exec -T postgres-primary psql -U marda -d "$db" -tAc "select count(*) from $t" | tr -d '[:space:]')
-    c=$($HA exec -T postgres-replica psql -U marda -d "$db" -tAc "select count(*) from $t" | tr -d '[:space:]')
+    a=$($DEV exec -T postgres psql -U "$PG_USER" -d "$db" -tAc "select count(*) from $t" | tr -d '[:space:]')
+    b=$($HA exec -T postgres-primary psql -U "$PG_USER" -d "$db" -tAc "select count(*) from $t" | tr -d '[:space:]')
+    c=$($HA exec -T postgres-replica psql -U "$PG_USER" -d "$db" -tAc "select count(*) from $t" | tr -d '[:space:]')
     printf '%-18s %-18s dev=%-8s primary=%-8s replica=%-8s\n' "$db" "$t" "$a" "$b" "$c"
   done
 done

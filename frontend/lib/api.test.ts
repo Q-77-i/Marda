@@ -1,9 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { dispatcher, type SSEHandlers } from "@/lib/api";
+import { dispatcher, messageBody, type SSEHandlers } from "@/lib/api";
 
 /** 造一条 SSEEvent（parseSSE 的产物形状：event 名 + JSON 字符串 data）。 */
 const ev = (event: string, data: unknown) => ({ event, data: JSON.stringify(data) });
+
+describe("messageBody（按需加键，老形状不变）", () => {
+  it("纯文本仍是 {content}", () => {
+    expect(messageBody("回答")).toEqual({ content: "回答" });
+  });
+
+  it("有轮次 id 才加 client_message_id", () => {
+    expect(messageBody("回答", [], null, "turn-1")).toEqual({
+      content: "回答",
+      client_message_id: "turn-1",
+    });
+  });
+});
 
 describe("dispatcher（事件名 → handler 的分发表）", () => {
   it("按事件名分发并解析 JSON", () => {

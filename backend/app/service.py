@@ -11,10 +11,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, AsyncIterator
+
+import httpx
 
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
@@ -41,6 +44,29 @@ logger = logging.getLogger(__name__)
 PROFILE_CACHE_TTL_S = 300
 REPORT_CACHE_TTL_S = 3600
 REPORT_NULL_TTL_S = 30
+
+
+async def _assets_ready(settings: Settings) -> None:
+    """readiness 的检索资产检查：题库 SQLite 可读 + Qdrant/embedding 可达。
+
+    只查「能不能用」，不做业务查询；失败直接抛，由 is_ready 统一转 503。
+    """
+    bank = settings.db_path
+    if not bank.exists():
+        raise RuntimeError(f"题库文件不存在：{bank}")
+
+    def check_bank() -> None:
+        # 只读连接：不创建空库（文件已在上面的 exists 检查里确认）。
+        uri = f"file:{bank}?mode=ro"
+        with sqlite3.connect(uri, uri=True) as conn:
+            conn.execute("SELECT 1 FROM questions LIMIT 1").fetchone()
+
+    await asyncio.to_thread(check_bank)
+    async with httpx.AsyncClient(timeout=2.0) as client:
+        for name, base in (("qdrant", settings.qdrant_url), ("embedding", settings.embedding_url)):
+            response = await client.get(f"{base.rstrip('/')}/healthz")
+            if response.status_code != 200:
+                raise RuntimeError(f"{name} 未就绪：HTTP {response.status_code}")
 
 
 class InterviewNotFoundError(Exception):
@@ -316,6 +342,9 @@ class Service:
         **只查 PG，不查 Redis**：Redis 挂了会让面试锁 fail closed（503），
         但题库/档案等读接口仍可用；把它算进 readiness 会让编排层摘掉整个 API，
         与「缓存/协调故障时尽量降级」的语义相反。
+
+        `READINESS_CHECK_ASSETS=true`（HA api）时再核对题库 SQLite / Qdrant /
+        embedding：这三样坏了面试链路不可用，只查 PG 会假 ready（P5-J9 审计）。
         """
         if self._graph is None:
             return False
@@ -324,6 +353,8 @@ class Service:
             checks = [asyncio.to_thread(db.ping, self._settings.business_db)]
             if self._checkpoint_ping is not None:
                 checks.append(self._checkpoint_ping())
+            if self._settings.readiness_check_assets:
+                checks.append(_assets_ready(self._settings))
             try:
                 await asyncio.wait_for(asyncio.gather(*checks), timeout=2.0)
             except Exception as exc:  # noqa: BLE001 —— readiness 失败是状态，不是异常
@@ -451,13 +482,15 @@ class Service:
         user_id: str,
         images: list[str] | None = None,
         speech: dict | None = None,
+        client_message_id: str = "",
     ) -> AsyncIterator[dict]:
         """resume 图到下一 interrupt 或结束；防御性复查（route 已查过）。
 
-        图片通道（P2-M6）：带图时 resume 载荷是 `{content, images}`；**无图仍是裸字符串**
-        ——接入前的形状逐字不变（parse_resume 两种都接）。
+        图片通道（P2-M6）：带图时 resume 载荷是 `{content, images}`；无图仍是裸字符串
+        （parse_resume 两种都接）。
 
-        语音指标（M16）：与图同款按需加键；无图无语音时仍是裸字符串。
+        语音指标（M16）/ 客户端轮次 id（P5-J9）：与图同款按需加键；三者都没有时
+        仍是裸字符串（旧客户端形状不变）。
         """
         await self._require_owner(interview_id, user_id)
         values = await self._current_values(interview_id)
@@ -467,12 +500,14 @@ class Service:
             raise InterviewFinishedError(interview_id)
         config = run_config(interview_id, values["question_count"])
         payload: Any = content
-        if images or speech:
+        if images or speech or client_message_id:
             payload = {"content": content}
             if images:
                 payload["images"] = list(images)
             if speech:
                 payload["speech"] = dict(speech)
+            if client_message_id:
+                payload["client_message_id"] = client_message_id
         interview_type = values.get("interview_type") or INTERVIEW_TECH
         with tracing.turn_span(interview_id, interview_type):
             async for event in self._run(Command(resume=payload), config, values, user_id=user_id):
@@ -594,9 +629,11 @@ class Service:
         if not user_id:
             return
         try:
-            await self.cache.delete(f"profile:{user_id}")
+            # invalidate 与单飞 loader 互斥：只 delete 的话，飞行中的 GET 会把
+            # 「无报告」空值写回去，刚生成的报告 404 到空值 TTL 结束（P5-J9 审计）。
+            await self.cache.invalidate(f"profile:{user_id}")
             if interview_id:
-                await self.cache.delete(f"report:{user_id}:{interview_id}")
+                await self.cache.invalidate(f"report:{user_id}:{interview_id}")
         except Exception as exc:  # noqa: BLE001 —— 缓存失效失败不该影响写路径
             logger.warning("缓存失效失败（等 TTL 过期）：%s", exc)
 

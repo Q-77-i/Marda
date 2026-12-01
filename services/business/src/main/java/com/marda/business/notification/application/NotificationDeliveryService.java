@@ -6,6 +6,8 @@ import com.marda.business.inbox.ProcessedEventRepository;
 import com.marda.business.notification.domain.Notification;
 import com.marda.business.notification.domain.NotificationStatus;
 import com.marda.business.notification.persistence.NotificationRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -24,6 +26,7 @@ import java.util.UUID;
 public class NotificationDeliveryService {
 
     static final String CONSUMER = "notification-delivery";
+    private static final Logger log = LoggerFactory.getLogger(NotificationDeliveryService.class);
 
     private final ProcessedEventRepository processed;
     private final NotificationRepository notifications;
@@ -53,9 +56,14 @@ public class NotificationDeliveryService {
         Notification notification = notifications.findById(notificationId)
                 .orElseThrow(() -> new NonRetryableEventException(
                         "通知行不存在：" + notificationId));
-        if (notification.status() == NotificationStatus.SENT
-                || notification.status() == NotificationStatus.DEAD) {
+        if (notification.status() == NotificationStatus.SENT) {
             return;
+        }
+        if (notification.status() == NotificationStatus.DEAD) {
+            // DEAD 是「重试耗尽」而不是「永远不能投」。DLQ 修复原因后重投，
+            // 事件会再次走到这里；直接 return 会让重放静默无效。仍失败就再走
+            // retry topic，最后回到 DLT 重新置 dead。
+            log.info("通知 {} 已 dead，按重放语义再投递一次", notificationId);
         }
         sender.send(notification);
         notifications.markSent(notificationId, clock.instant());

@@ -43,7 +43,7 @@ marda/
 │   ├── parsed/ raw/              # 解析产物与开源语料原仓（gitignore）
 │   └── licenses/                 # 语料来源清单（入库）
 ├── .github/workflows/ci.yml      # CI：测试 / lint / build / P4 集成 / 语料入库守卫
-├── docker/nginx.conf             # 唯一入口：/api → api，其余 → web
+├── docker/nginx-dev/             # 唯一入口：/api → api，其余 → web
 └── docker-compose.yml            # P4：nginx + web + api(2 worker) + postgres + redis + qdrant + embedding
 ```
 

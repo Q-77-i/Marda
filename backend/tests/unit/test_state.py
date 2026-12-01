@@ -102,6 +102,17 @@ def test_add_history_带图写入_image_ids():
     assert state.chat_history[0]["image_ids"] == ["a" * 32]
 
 
+def test_add_history_带客户端轮次id():
+    """同一用户连发两条相同文本时，恢复对账靠 client_message_id 区分，而不是文本。"""
+    state = InterviewState()
+    add_history(state, "user", "好的", client_message_id="turn-1")
+
+    assert state.chat_history[0]["client_message_id"] == "turn-1"
+    # 面试官消息不带该键（老形状不变）
+    add_history(state, "assistant", "下一题")
+    assert "client_message_id" not in state.chat_history[1]
+
+
 # ---- 语音指标字段（M16）：旧 checkpoint 没有这两个键，默认 None 仍可验证 ----
 
 

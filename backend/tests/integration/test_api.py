@@ -145,6 +145,24 @@ async def test_消息流出题事件与阶段推进(client):
     assert events[-1]["data"]["phase"] == "project"  # P1-M4.6-C：项目深挖前置
 
 
+async def test_客户端轮次id随用户消息进会话(client):
+    """P5-J9：恢复对账不能用「末条文本 == 本次文本」判重（连发同文本会误判）。
+    客户端轮次 id 随消息进 state、再随会话返回，作为同文本两轮的区分依据。"""
+    interview_id, _ = await _create(client)
+    await _send_with(client, interview_id, TURNS[0], client_message_id="turn-a1")
+
+    session = (await client.get(f"/api/interviews/{interview_id}")).json()
+    user = [m for m in session["chat_history"] if m["role"] == "user"]
+    assert user[-1]["content"] == TURNS[0]
+    assert user[-1]["client_message_id"] == "turn-a1"
+
+    # 不带该键的老请求形状仍然工作，且不会伪造 id
+    await _send(client, interview_id, TURNS[1])
+    session = (await client.get(f"/api/interviews/{interview_id}")).json()
+    user = [m for m in session["chat_history"] if m["role"] == "user"]
+    assert "client_message_id" not in user[-1]
+
+
 async def test_完整一场落库与报告(client):
     interview_id, _ = await _create(client)
     questions = []

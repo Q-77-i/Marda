@@ -76,6 +76,10 @@ class Settings(BaseSettings):
 
     # J6-A：多实例演练时在响应头带 X-Marda-Instance（hostname:pid），只做诊断。
     instance_header_enabled: bool = True
+    # J9：readiness 是否核对题库 SQLite / Qdrant / embedding。
+    # 默认关（单测/单机无 Qdrant 也能 ready）；HA 的 api 置 true——
+    # 只查 PG 会在题库文件丢失或检索依赖挂掉时仍报 ready（P5-J9 审计）。
+    readiness_check_assets: bool = False
 
     # 面试默认值
     default_question_count: int = 10

@@ -228,13 +228,10 @@ services:
       GATEWAY_RATE_LIMIT_REPLENISH_RATE: ${GATEWAY_RATE_LIMIT_REPLENISH_RATE:-1000}
       # J7-T2：单实例 500 RPS 时 20 太紧；调度/Redis 抖动会把瞬时并发顶过 20。
       GATEWAY_BULKHEAD_MAX_CONCURRENT_CALLS: ${GATEWAY_BULKHEAD_MAX_CONCURRENT_CALLS:-20}
-    depends_on: !override
-      business-1:
-        condition: service_healthy
-      business-2:
-        condition: service_healthy
-      redis-master:
-        condition: service_healthy
+    # P5-J9：网关不硬依赖 business / Redis 健康——两者都是 fail-open 依赖
+    # （business 挂了走 503 fallback，Redis 挂了限流放行）。一个实例不健康不该
+    # 让两个网关都起不来；编排层通过健康检查摘流，而不是阻止启动。
+    depends_on: !override []
     ports: !override
       - "127.0.0.1:${HA_GATEWAY_1_PORT:-8181}:8080"
     stop_grace_period: 45s
@@ -260,13 +257,10 @@ services:
       GATEWAY_RATE_LIMIT_REPLENISH_RATE: ${GATEWAY_RATE_LIMIT_REPLENISH_RATE:-1000}
       # J7-T2：单实例 500 RPS 时 20 太紧；调度/Redis 抖动会把瞬时并发顶过 20。
       GATEWAY_BULKHEAD_MAX_CONCURRENT_CALLS: ${GATEWAY_BULKHEAD_MAX_CONCURRENT_CALLS:-20}
-    depends_on: !override
-      business-1:
-        condition: service_healthy
-      business-2:
-        condition: service_healthy
-      redis-master:
-        condition: service_healthy
+    # P5-J9：网关不硬依赖 business / Redis 健康——两者都是 fail-open 依赖
+    # （business 挂了走 503 fallback，Redis 挂了限流放行）。一个实例不健康不该
+    # 让两个网关都起不来；编排层通过健康检查摘流，而不是阻止启动。
+    depends_on: !override []
     ports: !override
       - "127.0.0.1:${HA_GATEWAY_2_PORT:-8182}:8080"
     stop_grace_period: 45s
@@ -356,6 +350,8 @@ services:
       CACHE_BACKEND: redis
       CACHE_REDIS_URL: redis://redis-master:6379/1
       OUTBOX_ENABLED: "true"
+      # J9：readiness 核对题库 SQLite / Qdrant / embedding（只查 PG 会假 ready）
+      READINESS_CHECK_ASSETS: "true"
       INTERVIEW_LOCK_TTL_S: "30"
       # Sentinel 模式：取锁等 2 个从库确认，切换后任意被提升的副本都带着锁。
       INTERVIEW_LOCK_REPLICA_ACKS: ${HA_LOCK_REPLICA_ACKS:-2}
@@ -426,6 +422,8 @@ services:
       CACHE_BACKEND: redis
       CACHE_REDIS_URL: redis://redis-master:6379/1
       OUTBOX_ENABLED: "true"
+      # J9：readiness 核对题库 SQLite / Qdrant / embedding（只查 PG 会假 ready）
+      READINESS_CHECK_ASSETS: "true"
       INTERVIEW_LOCK_TTL_S: "30"
       INTERVIEW_LOCK_REPLICA_ACKS: ${HA_LOCK_REPLICA_ACKS:-2}
       LLM_MODE: ${HA_LLM_MODE:-fake}
@@ -501,12 +499,12 @@ services:
     environment:
       <<: *kafka-env
       KAFKA_NODE_ID: "1"
-      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:19094
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-1:9092,EXTERNAL://127.0.0.1:19094
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:${HA_KAFKA_1_PORT:-19094}
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-1:9092,EXTERNAL://127.0.0.1:${HA_KAFKA_1_PORT:-19094}
     volumes:
       - ./docker/volumes/ha/kafka-1:/var/lib/kafka/data
     ports:
-      - "127.0.0.1:${HA_KAFKA_1_PORT:-19094}:19094"
+      - "127.0.0.1:${HA_KAFKA_1_PORT:-19094}:${HA_KAFKA_1_PORT:-19094}"
     healthcheck: *kafka-healthcheck
     profiles: ["events"]
     networks:
@@ -519,12 +517,12 @@ services:
     environment:
       <<: *kafka-env
       KAFKA_NODE_ID: "2"
-      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:19095
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:9092,EXTERNAL://127.0.0.1:19095
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:${HA_KAFKA_2_PORT:-19095}
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:9092,EXTERNAL://127.0.0.1:${HA_KAFKA_2_PORT:-19095}
     volumes:
       - ./docker/volumes/ha/kafka-2:/var/lib/kafka/data
     ports:
-      - "127.0.0.1:${HA_KAFKA_2_PORT:-19095}:19095"
+      - "127.0.0.1:${HA_KAFKA_2_PORT:-19095}:${HA_KAFKA_2_PORT:-19095}"
     healthcheck: *kafka-healthcheck
     profiles: ["events"]
     networks:
@@ -537,12 +535,12 @@ services:
     environment:
       <<: *kafka-env
       KAFKA_NODE_ID: "3"
-      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:19096
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-3:9092,EXTERNAL://127.0.0.1:19096
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:${HA_KAFKA_3_PORT:-19096}
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-3:9092,EXTERNAL://127.0.0.1:${HA_KAFKA_3_PORT:-19096}
     volumes:
       - ./docker/volumes/ha/kafka-3:/var/lib/kafka/data
     ports:
-      - "127.0.0.1:${HA_KAFKA_3_PORT:-19096}:19096"
+      - "127.0.0.1:${HA_KAFKA_3_PORT:-19096}:${HA_KAFKA_3_PORT:-19096}"
     healthcheck: *kafka-healthcheck
     profiles: ["events"]
     networks:

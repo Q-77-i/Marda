@@ -109,6 +109,45 @@ async def test_并发未命中只回源一次():
     assert all(r.value == {"v": 1} for r in results)
 
 
+async def test_失效等待单飞加载_不回填旧空值():
+    """报告空值缓存竞态（P5-J9 审计）：
+
+    GET /report 未命中 → 抢到单飞锁 → loader 查库无报告；此时 finalize 提交后
+    执行缓存删除，随后 loader 仍会把「无报告」写成空值 → 新报告 404 最长 30s。
+    `invalidate` 必须与单飞 loader 互斥：等 loader 写完再删，而不是并发删。
+    """
+    cache = MemoryCache(
+        prefix="test:", lock_wait_s=1.0, poll_s=0.01, jitter=lambda ttl: ttl
+    )
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def load() -> None:
+        started.set()
+        await release.wait()
+        return None
+
+    lookup = asyncio.create_task(
+        cache.get_or_load("report", load, ttl_s=60, null_ttl_s=30, cache_null=True)
+    )
+    await started.wait()
+    invalidate = asyncio.create_task(cache.invalidate("report"))
+    await asyncio.sleep(0.05)  # 给 invalidate 一个抢锁失败/等待的窗口
+    release.set()
+    assert (await lookup).outcome is CacheOutcome.MISS
+    await invalidate
+
+    # 旧空值已被 finalize 的失效删掉，而不是留在缓存里挡 30s
+    assert (await cache.get("report")).outcome is CacheOutcome.MISS
+
+
+async def test_失效在没有加载时立即删除():
+    cache = MemoryCache(prefix="test:", jitter=lambda ttl: ttl)
+    await cache.set("k", "v", ttl_s=60)
+    await cache.invalidate("k")
+    assert (await cache.get("k")).outcome is CacheOutcome.MISS
+
+
 async def test_key按前缀隔离():
     a = MemoryCache(prefix="a:", jitter=lambda ttl: ttl)
     b = MemoryCache(prefix="b:", jitter=lambda ttl: ttl)

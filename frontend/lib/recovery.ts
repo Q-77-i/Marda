@@ -10,18 +10,28 @@
  * 纯函数、无网络：调用方拿到会话后调 `reconcile`，本模块不碰 IO。
  */
 
-import type { ChatMessage, Session } from "@/lib/api";
+import type { Session } from "@/lib/api";
 import type { SpeechCounters } from "@/lib/expression";
 
 /** 一次发出但没正常收尾的作答；baseline = 发送前本地已渲染的候选人气泡数。
  *  images（P2-M6）：该轮附带的 image_id 列表——重发复用它（图已上传，不重复落盘）。
- *  speech（M16）：该轮语音指标——重发同样复用，别把重试变成「没说过话」。 */
+ *  speech（M16）：该轮语音指标——重发同样复用，别把重试变成「没说过话」。
+ *  clientMessageId（P5-J9）：本轮的唯一 id——连着发两次同样的文本时，靠它区分两轮。 */
 export type PendingTurn = {
   text: string;
   baseline: number;
   images?: string[];
   speech?: SpeechCounters;
+  clientMessageId?: string;
 };
+
+/** 生成客户端轮次 id（服务端只收 [A-Za-z0-9._-]，≤64 位）。 */
+export function newClientMessageId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export type Recovery =
   /** 再 POST 一次原文本：踢活失败节点，或补发从未送达的回答。 */
@@ -29,24 +39,25 @@ export type Recovery =
   /** 服务端已经跑完了这一轮：只把漏掉的回复补进列表，绝不能再 POST。 */
   | "resync";
 
-function userContents(history: ChatMessage[]): string[] {
-  return history.filter((m) => m.role === "user").map((m) => m.content);
-}
-
 /**
  * 判定这条作答在服务端的去向。
  *
- * 「已入账」= 服务端用户消息条数不少于发送前的本地条数，**且**末条正是这条文本。
+ * 「已入账」= 服务端用户消息条数不少于发送前的本地条数，**且**末条就是这一轮。
  * 两个条件缺一不可：
  * - 只看条数：正常发送时 baseline 就等于服务端的条数，`>=` 恒真 → 永远判已入账，
  *   真没送到的回答会被静默丢掉；
  * - 只看末条文本：用户连着两次发同样的话时，第一次入账的那条会让第二次误判成已入账。
+ *   所以优先比 `client_message_id`（P5-J9）；服务端是旧版本不带 id 时才退回文本比较。
  * 用 `>=` 而不是 `>` 是为了容忍本地气泡**多于**服务端的情况（「结束面试」被婉拒这类
  * 不产生用户消息的路径会在本地留一个多余气泡）——那时严格大于永远不成立。
  */
 export function reconcile(pending: PendingTurn, session: Session): Recovery {
-  const users = userContents(session.chat_history);
-  const banked = users.length >= pending.baseline && users[users.length - 1] === pending.text;
+  const users = session.chat_history.filter((m) => m.role === "user");
+  const last = users[users.length - 1];
+  const sameTurn = pending.clientMessageId && last?.client_message_id
+    ? last.client_message_id === pending.clientMessageId
+    : last?.content === pending.text;
+  const banked = users.length >= pending.baseline && sameTurn;
   // 服务端没卡住 = 这一轮已经跑完（只是流断在回程），别再 POST
   return !session.stalled && banked ? "resync" : "resend";
 }

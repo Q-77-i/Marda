@@ -16,10 +16,17 @@ evaluation_interval: 15s
 
 tests:
   # ---------- 基础告警 ----------
+  # 多目标抓取：三个 Redis 实例都不可达才算整体不可用。
   - interval: 15s
     input_series:
-      - series: 'up{job="redis",cluster="marda-ha"}'
+      - series: 'redis_up{job="redis",cluster="marda-ha",instance="redis-master:6379"}'
         values: '1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'redis_up{job="redis",cluster="marda-ha",instance="redis-replica-1:6379"}'
+        values: '1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'redis_up{job="redis",cluster="marda-ha",instance="redis-replica-2:6379"}'
+        values: '1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'up{job="redis-exporter"}'
+        values: '1x20'
     alert_rule_test:
       - eval_time: 6m
         alertname: RedisDown
@@ -32,21 +39,34 @@ tests:
               summary: "Redis 不可达（缓存/锁可能降级）"
               runbook: "docs/ops/可观测与运维.md#redisdown"
 
-  # exporter 活着但连不上 Redis：up 仍为 1，必须靠 redis_up 触发。
+  # 单实例掉线（例如 Sentinel 切换后停掉的旧主）：其余实例还在，不误报整体 RedisDown。
   - interval: 15s
     input_series:
-      - series: 'up{job="redis",cluster="marda-ha"}'
+      - series: 'redis_up{job="redis",cluster="marda-ha",instance="redis-master:6379"}'
+        values: '0x20'
+      - series: 'redis_up{job="redis",cluster="marda-ha",instance="redis-replica-1:6379"}'
         values: '1x20'
-      - series: 'redis_up{job="redis",cluster="marda-ha"}'
-        values: '1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'up{job="redis-exporter"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RedisDown
+        exp_alerts: []
+
+  # exporter 进程本身挂了：即使 Redis 正常也要叫醒人。
+  - interval: 15s
+    input_series:
+      - series: 'redis_up{job="redis",cluster="marda-ha",instance="redis-master:6379"}'
+        values: '1x20'
+      - series: 'up{job="redis-exporter"}'
+        values: '1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
     alert_rule_test:
       - eval_time: 6m
         alertname: RedisDown
         exp_alerts:
           - exp_labels:
               severity: critical
-              job: redis
-              cluster: marda-ha
+              job: redis-exporter
             exp_annotations:
               summary: "Redis 不可达（缓存/锁可能降级）"
               runbook: "docs/ops/可观测与运维.md#redisdown"

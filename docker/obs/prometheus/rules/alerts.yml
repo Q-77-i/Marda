@@ -51,9 +51,10 @@ groups:
           runbook: "docs/ops/可观测与运维.md#outboxbacklog"
 
       - alert: RedisDown
-        # redis_up 才是 Redis 本身可达；up 只是 exporter 抓取健康（exporter 活着但
-        # 连不上 Redis 时仍为 1）。两个都保留：exporter 挂了也要能叫醒人。
-        expr: redis_up{job="redis"} == 0 or up{job="redis"} == 0
+        # 多目标抓取后每实例一条 redis_up：只有**全部实例**都不可达才算 Redis 整体不可用。
+        # 单个实例（尤其 Sentinel 切换后被停掉的旧主）掉线不误报；
+        # exporter 进程挂了也要能叫醒人（up{job="redis-exporter"}）。
+        expr: max by (job, cluster) (redis_up{job="redis"}) == 0 or up{job="redis-exporter"} == 0
         for: 30s
         labels:
           severity: critical

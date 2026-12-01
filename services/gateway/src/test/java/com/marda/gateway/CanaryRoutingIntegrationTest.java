@@ -2,6 +2,7 @@ package com.marda.gateway;
 
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,8 +42,8 @@ class CanaryRoutingIntegrationTest {
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("BUSINESS_URL", () -> STABLE.url("/").toString().replaceAll("/$", ""));
-        registry.add("gateway.canary.canary-uri",
-                () -> CANARY.url("/").toString().replaceAll("/$", ""));
+        // 故意保留尾斜杠：灰度地址带尾斜杠很常见，拼接不能变成 `//api/...`
+        registry.add("gateway.canary.canary-uri", () -> CANARY.url("/").toString());
         registry.add("gateway.canary.enabled", () -> true);
         registry.add("gateway.canary.percent", () -> 100);
         registry.add("gateway.canary.header-enabled", () -> true);
@@ -112,6 +113,22 @@ class CanaryRoutingIntegrationTest {
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody().json("{\"version\":\"canary\"}");
+    }
+
+    @Test
+    void trailing_slash_and_query_are_preserved() throws Exception {
+        CANARY.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+
+        webTestClient.get()
+                .uri("/api/v1/learning/plans?status=failed&limit=2")
+                .header("Authorization", "Bearer " + TestJwt.token("u_canary_query"))
+                .exchange()
+                .expectStatus().isOk();
+
+        RecordedRequest request = CANARY.takeRequest(2, TimeUnit.SECONDS);
+        assertThat(request).isNotNull();
+        assertThat(request.getPath())
+                .isEqualTo("/api/v1/learning/plans?status=failed&limit=2");
     }
 
     @Test

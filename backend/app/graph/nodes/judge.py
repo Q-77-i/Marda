@@ -121,7 +121,10 @@ async def judge_node(state: InterviewState) -> dict:
         score = None
     question.score = score
     # 本轮消息本身的图进 chat_history（回放渲染用）；无图时不带键，形状与接入前一致
-    add_history(state, "user", state.user_input, image_ids=state.current_images)
+    add_history(
+        state, "user", state.user_input, image_ids=state.current_images,
+        client_message_id=state.current_client_message_id,
+    )
     updates: dict = {"current_question": question, "chat_history": state.chat_history}
     if is_first:
         state.answered_count += 1

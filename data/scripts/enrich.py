@@ -137,6 +137,41 @@ async def enrich_all(questions: list[dict], out_path: Path, concurrency: int, li
     counters = {"done": 0, "prompt_tokens": 0, "completion_tokens": 0}
     started = time.monotonic()
 
+    def flush() -> None:
+        """把已完成结果落盘（原子替换）。
+
+        断点续跑的前提是「已完成」能熬过崩溃：原实现只在整批 gather 结束后写，
+        Ctrl-C / OOM 会把本轮所有已计费的调用全丢掉（P5-J9 审计）。
+        每 25 题 + finally 各写一次；写临时文件再 os.replace，避免写一半的 JSON。
+        """
+        merged = []
+        for question in questions:
+            record = dict(question)
+            payload = enriched.get(question["question_id"]) or previous.get(question["question_id"])
+            if payload:
+                record["key_points"] = payload["key_points"]
+                record["follow_ups"] = payload["follow_ups"]
+            merged.append(record)
+
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
+        tmp_path.write_text(
+            json.dumps(
+                {
+                    "meta": {
+                        "model": settings.deepseek_model,
+                        "enriched": sum(1 for q in merged if q.get("key_points")),
+                        "failed": len(failures),
+                    },
+                    "questions": merged,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        tmp_path.replace(out_path)
+
     async def worker(question: dict) -> None:
         async with semaphore:
             try:
@@ -149,36 +184,15 @@ async def enrich_all(questions: list[dict], out_path: Path, concurrency: int, li
             counters["prompt_tokens"] += prompt_tokens
             counters["completion_tokens"] += completion_tokens
             if counters["done"] % 25 == 0 or counters["done"] == len(todo):
+                flush()
                 elapsed = time.monotonic() - started
                 print(f"  {counters['done']}/{len(todo)}  用时 {elapsed:.0f}s", flush=True)
 
-    await asyncio.gather(*(worker(q) for q in todo))
-
-    merged = []
-    for question in questions:
-        record = dict(question)
-        payload = enriched.get(question["question_id"]) or previous.get(question["question_id"])
-        if payload:
-            record["key_points"] = payload["key_points"]
-            record["follow_ups"] = payload["follow_ups"]
-        merged.append(record)
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(
-        json.dumps(
-            {
-                "meta": {
-                    "model": settings.deepseek_model,
-                    "enriched": sum(1 for q in merged if q.get("key_points")),
-                    "failed": len(failures),
-                },
-                "questions": merged,
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+    try:
+        await asyncio.gather(*(worker(q) for q in todo))
+    finally:
+        # 正常结束与 Ctrl-C / 异常退出都走到这里：已完成的付费结果先落盘再抛。
+        flush()
 
     cost_in = counters["prompt_tokens"] / 1_000_000 * 0.15
     cost_out = counters["completion_tokens"] / 1_000_000 * 0.60

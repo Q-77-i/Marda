@@ -63,6 +63,23 @@ def columns(db_path, table: str) -> set[str]:
     return {row[1] for row in rows(db_path, f"PRAGMA table_info({table})")}
 
 
+def test_题量护栏在无user_id的旧库上仍生效(tmp_path):
+    """P5-J9 审计：旧库 questions 没有 user_id 列时，existing_public_count 曾
+    「异常 → 0」，等于把全量同步的护栏关掉；此时输入指错文件会整批删公共题。"""
+    db = tmp_path / "old.sqlite3"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TABLE questions (id TEXT PRIMARY KEY, question TEXT NOT NULL,"
+            " answer TEXT NOT NULL, status TEXT DEFAULT 'enabled')"
+        )
+        conn.executemany(
+            "INSERT INTO questions (id, question, answer) VALUES (?, '题', '答')",
+            [("q1",), ("q2",), ("q3",)],
+        )
+
+    assert ingest.existing_public_count(db) == 3
+
+
 def test_建表_questions只留主源明细进来源表(tmp_path):
     db = tmp_path / "marda.sqlite3"
 

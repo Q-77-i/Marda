@@ -41,7 +41,24 @@ scrape_configs:
     static_configs:
       - targets: ["postgres-exporter-main:9187", "postgres-exporter-business:9187"]
 
+  # Redis 三个实例逐目标抓（多目标 exporter）：Sentinel 切换后新主仍被监控，
+  # 不会出现「exporter 钉死旧 master → 误报 RedisDown + 新主失监」。
   - job_name: redis
+    metrics_path: /scrape
+    static_configs:
+      - targets:
+          - redis://redis-master:6379
+          - redis://redis-replica-1:6379
+          - redis://redis-replica-2:6379
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: redis-exporter:9121
+
+  - job_name: redis-exporter
     static_configs:
       - targets: ["redis-exporter:9121"]
 

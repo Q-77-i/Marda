@@ -71,18 +71,27 @@ COLUMNS = {
 EXPLICIT_ID = {"answers"}
 
 
-def read_source(path: Path, table: str) -> list[tuple]:
+def read_source(path: Path, table: str) -> tuple[list[str], list[tuple]]:
+    """读源表 → (实际存在的列, 行)。
+
+    旧版 SQLite 业务库可能缺后来新增的列（如 P2-M11 之前的 interviews 没有
+    interview_type / resume_id）。读与写必须用**同一份列清单**：只读交集、写全量
+    会让占位符数与值数不一致，迁移失败并清空目标库（P5-J9 审计）。
+    返回列清单后，INSERT 只写源里有的列，缺的列交给 PG 默认值/NULL。
+    """
     with sqlite3.connect(path) as conn:
         conn.row_factory = sqlite3.Row
         exists = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
         ).fetchone()
         if not exists:
-            return []
+            return [], []
         cols = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
         wanted = [c for c in COLUMNS[table] if c in cols]
+        if not wanted:
+            return [], []
         rows = conn.execute(f"SELECT {', '.join(wanted)} FROM {table}").fetchall()
-        return [tuple(row) for row in rows]
+        return wanted, [tuple(row) for row in rows]
 
 
 def _reset_sequences(conn) -> None:
@@ -169,11 +178,10 @@ def migrate(sqlite_path: Path, dsn: str, *, force: bool = False) -> dict[str, in
             try:
                 with conn.transaction():
                     for table in TABLES:
-                        rows = read_source(sqlite_path, table)
+                        cols, rows = read_source(sqlite_path, table)
                         if not rows:
                             counts[table] = 0
                             continue
-                        cols = COLUMNS[table]
                         placeholders = ", ".join("%s" for _ in cols)
                         columns = ", ".join(cols)
                         sql = f"INSERT INTO {table} ({columns}) VALUES ({placeholders})"
@@ -195,7 +203,7 @@ def migrate(sqlite_path: Path, dsn: str, *, force: bool = False) -> dict[str, in
             for table in TABLES:
                 cur = conn.execute(f"SELECT COUNT(*) FROM {table}")
                 target = cur.fetchone()[0]
-                source = len(read_source(sqlite_path, table))
+                source = len(read_source(sqlite_path, table)[1])
                 if target != source:
                     # 原文案说「已回滚清空」但那时数据其实已经提交了——文案撒谎。
                     # 现在真的清（表 + 序列），让这句话成立。

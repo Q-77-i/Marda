@@ -12,7 +12,6 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
-import org.springframework.web.util.UriComponentsBuilder;
 import reactor.core.publisher.Mono;
 
 import java.net.URI;
@@ -71,12 +70,21 @@ public class CanaryGlobalFilter implements GlobalFilter, Ordered {
             return chain.filter(exchange);
         }
         try {
-            UriComponentsBuilder builder = UriComponentsBuilder.fromUri(URI.create(properties.getCanaryUri()))
-                    .path(current.getRawPath() == null ? "/" : current.getRawPath());
-            if (current.getRawQuery() != null) {
-                builder.query(current.getRawQuery());
+            // 不用 UriComponentsBuilder.path()：它会丢掉 query，且把路径当模板；
+            // 灰度地址带尾斜杠（很常见）时 path() 还会拼出 `//api/...`。
+            // 这里按原样拼接（raw path/query 已编码，不能再编码一次）。
+            String base = properties.getCanaryUri().trim();
+            while (base.endsWith("/")) {
+                base = base.substring(0, base.length() - 1);
             }
-            URI target = builder.build(true).toUri();
+            String path = current.getRawPath();
+            if (path == null || path.isEmpty()) {
+                path = "/";
+            } else if (!path.startsWith("/")) {
+                path = "/" + path;
+            }
+            String query = current.getRawQuery();
+            URI target = URI.create(base + path + (query == null ? "" : "?" + query));
             exchange.getAttributes().put(ServerWebExchangeUtils.GATEWAY_REQUEST_URL_ATTR, target);
         } catch (IllegalArgumentException e) {
             // 灰度地址配坏时回退稳定版，不能把主路径打挂。

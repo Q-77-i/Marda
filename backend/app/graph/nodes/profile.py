@@ -44,7 +44,10 @@ async def profile_node(state: InterviewState) -> dict:
         # 跳过即可——自我介绍照常记进 chat_history，面试继续。
         logger.warning("自我介绍提炼失败，跳过（P2-M9 降级）：%s", exc)
         degrade.mark(state, degrade.PROFILE_SKIPPED)
-        add_history(state, "user", state.user_input, image_ids=state.current_images)
+        add_history(
+            state, "user", state.user_input, image_ids=state.current_images,
+            client_message_id=state.current_client_message_id,
+        )
         return {
             "chat_history": state.chat_history,
             "degraded_reasons": state.degraded_reasons,
@@ -52,5 +55,8 @@ async def profile_node(state: InterviewState) -> dict:
     profile = extraction.summary
     if extraction.projects:
         profile += "；项目经历：" + "；".join(extraction.projects)
-    add_history(state, "user", state.user_input, image_ids=state.current_images)
+    add_history(
+        state, "user", state.user_input, image_ids=state.current_images,
+        client_message_id=state.current_client_message_id,
+    )
     return {"candidate_profile": profile, "chat_history": state.chat_history}

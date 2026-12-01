@@ -140,7 +140,7 @@ services:
     image: nginx:1.27-alpine
     restart: unless-stopped
     volumes:
-      - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./docker/nginx-dev:/etc/nginx/conf.d:ro
     ports:
       - "${MARDA_PORT:-8080}:80"
     depends_on:

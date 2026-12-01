@@ -74,7 +74,10 @@ async def answer_candidate_node(state: InterviewState) -> dict:
             ),
         )
     state.closing_question_count += 1
-    add_history(state, "user", state.user_input, image_ids=state.current_images)
+    add_history(
+        state, "user", state.user_input, image_ids=state.current_images,
+        client_message_id=state.current_client_message_id,
+    )
     add_history(state, "assistant", text)
     return {
         "closing_question_count": state.closing_question_count,

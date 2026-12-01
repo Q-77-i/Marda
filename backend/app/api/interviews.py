@@ -174,6 +174,9 @@ class MessageRequest(BaseModel):
     images: list[str] = Field(default_factory=list, max_length=images.MAX_IMAGES_PER_MESSAGE)
     # 语音指标（M16 FR-30）：本稿的原始计数；纯手打消息不带（报告按「未用语音」处理）
     speech: SpeechStats | None = None
+    # 客户端轮次 id（P5-J9）：同一用户连发两条相同文本时，恢复对账靠它区分两轮；
+    # 旧客户端不带 → 按文本对账（旧行为）。格式受限，长度与前端生成的 UUID 对齐。
+    client_message_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
 
 
 @router.post("")
@@ -256,6 +259,7 @@ async def send_message(
         user["id"],
         images=req.images,
         speech=req.speech.model_dump() if req.speech else None,
+        client_message_id=req.client_message_id or "",
     )
     return EventSourceResponse(
         _with_session_release(service, interview_id, token, stream),
