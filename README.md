@@ -80,7 +80,7 @@ backend/   FastAPI + LangGraph（状态机 / agents / RAG / API / 服务层）
 frontend/  Next.js 15（页面 / lib 纯逻辑 / components）
 data/      语料管道、题库、评测与上传文件
 services/  Java 网关 / 业务服务（P5 J2+，Spring Boot）
-docs/      PRD / spec（SPEC 索引 + 正文）/ ops（P4 生产化）/ p5（README / 评估稿 / contracts）/ 里程碑
+docs/      PRD / spec（SPEC 索引 + 正文）/ ops（P4 生产化）/ p5（README / 已完成记录 / contracts）/ 里程碑
 ```
 
 完整目录树与逐文件职责见 [SPEC §2](docs/spec/02-structure.md)；系统拓扑见 [SPEC §2.1](docs/spec/02-structure.md)，设计原则是**确定性逻辑用代码写死、语义任务交给 LLM**；P4 多 worker 形态见 [P4-生产化 §2](docs/ops/P4-生产化.md)。
@@ -124,7 +124,7 @@ claude mcp add marda-bank -- uv run --directory backend python -m app.mcp_server
 | [docs/spec/](docs/spec/) | 技术规格正文：按域拆分的 §1–§12 |
 | [docs/ops/P4-生产化.md](docs/ops/P4-生产化.md) | 生产化：多 worker + PG + Redis、迁移、备份、已知边界 |
 | [docs/p5/README.md](docs/p5/README.md) | P5：为什么做——面试诊断到学习执行的闭环、业务目标与边界 |
-| [docs/p5/P5-Java业务.md](docs/p5/P5-Java业务.md) | P5：Java 业务融合与分布式工程演进（评估稿） |
+| [docs/p5/P5-Java业务.md](docs/p5/P5-Java业务.md) | P5：Java 业务融合与分布式工程演进（J0–J9 已完成） |
 | [docs/p5/contracts/](docs/p5/contracts/) | P5：OpenAPI 骨架 + 事件 JSON Schema |
 | [docs/里程碑.md](docs/里程碑.md) | 每个里程碑做了什么、关键决策与验证证据 |
 | [data/eval/summary.md](data/eval/summary.md) | 离线检索 / 评分评估结论（纯数字，不含语料文本） |
