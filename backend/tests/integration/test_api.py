@@ -334,6 +334,26 @@ async def test_删除进行中场次也允许(client):
     assert (await client.get(f"/api/interviews/{interview_id}")).status_code == 404
 
 
+async def test_删除场次_checkpoint清理失败不留下可见的404场次(client, monkeypatch):
+    """业务库先删：线程清理失败只留存储侧孤儿，用户侧删除仍然成立（P5-J9 审计）。"""
+    from app.main import app as fastapi_app
+
+    interview_id, _ = await _create(client)
+    checkpointer = fastapi_app.state.service._g.checkpointer
+
+    async def _boom(thread_id):
+        raise RuntimeError("checkpoint store down")
+
+    monkeypatch.setattr(checkpointer, "adelete_thread", _boom)
+
+    assert (await client.delete(f"/api/interviews/{interview_id}")).status_code == 204
+    # 列表与归属都看不到；不会再出现「列表可见、点开 404」的场次
+    assert _db_rows(f"SELECT * FROM interviews WHERE id='{interview_id}'") == []
+    assert (await client.get(f"/api/interviews/{interview_id}")).status_code == 404
+    rows = (await client.get("/api/interviews")).json()["items"]
+    assert all(x["id"] != interview_id for x in rows)
+
+
 async def test_删除不存在404(client):
     assert (await client.delete("/api/interviews/nope")).status_code == 404
 

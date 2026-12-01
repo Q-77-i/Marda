@@ -28,11 +28,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from functools import lru_cache
 from typing import Any, TypeVar
 
@@ -167,6 +168,25 @@ async def _release_global_slot(lease: coordination.SlotLease) -> None:
         logger.warning("释放全局 LLM 槽失败：%s", exc)
 
 
+async def _renew_slot_loop(lease: coordination.SlotLease, interval_s: float) -> None:
+    """长调用的槽位续租：每 interval 续一次，直到调用结束被 cancel。
+
+    租约 TTL（默认 120s）短于一次长的报告/评分调用时，没有续租会让第二个
+    worker 拿到同一个槽，全局并发上限被突破（P5-J9 审计）。
+    """
+    coordinator = coordination.get_coordinator()
+    while True:
+        await asyncio.sleep(interval_s)
+        try:
+            renewed = await coordinator.renew_slot(lease)
+        except Exception as exc:  # noqa: BLE001 —— Redis 抖动不能终止续租
+            logger.warning("LLM 槽续租异常（继续重试）：%s", exc)
+            continue
+        if not renewed:
+            logger.warning("LLM 槽已不属于本请求（token 不匹配），停止续租")
+            return
+
+
 @asynccontextmanager
 async def _upstream_slot(guard: reliability.UpstreamGuard, model: str | None, purpose: str | None = None):
     """上游并发保护：Redis 模式用全局槽，memory 模式用进程内闸门。
@@ -182,6 +202,7 @@ async def _upstream_slot(guard: reliability.UpstreamGuard, model: str | None, pu
     settings = get_settings()
     local_gate = settings.coordination_backend != "redis"
     lease: coordination.SlotLease | None = None
+    renew_task: asyncio.Task[None] | None = None
     if not local_gate:
         try:
             lease = await _acquire_global_slot(tier)
@@ -189,6 +210,11 @@ async def _upstream_slot(guard: reliability.UpstreamGuard, model: str | None, pu
             # Redis 故障：允许回退本地闸门（上游保护不能因为 Redis 挂了就没了）。
             logger.warning("全局 LLM 槽不可用（回退本地闸门）：%s", exc)
             local_gate = True
+    if lease is not None:
+        # 槽租约短于长调用时会被第二个 worker 抢走；调用期间持续续租。
+        renew_task = asyncio.create_task(
+            _renew_slot_loop(lease, max(5.0, settings.llm_slot_lease_s / 3))
+        )
     metrics.record_llm_slot_wait(tier, time.monotonic() - started)
     metrics.set_breaker_open(tier, guard.breaker.state is reliability.BreakerState.OPEN)
     try:
@@ -211,6 +237,10 @@ async def _upstream_slot(guard: reliability.UpstreamGuard, model: str | None, pu
         metrics.record_llm_call(tier, purpose, "ok")
     finally:
         metrics.set_breaker_open(tier, guard.breaker.state is reliability.BreakerState.OPEN)
+        if renew_task is not None:
+            renew_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await renew_task
         if lease is not None:
             await _release_global_slot(lease)
 

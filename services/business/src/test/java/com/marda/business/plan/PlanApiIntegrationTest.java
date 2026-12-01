@@ -636,6 +636,55 @@ class PlanApiIntegrationTest {
     }
 
     @Test
+    void corrected_event_after_skip_replaces_audit_row_with_plan() {
+        String empty = """
+                {
+                  "interview_id": "iv-corrected-skip",
+                  "user_id": "u1",
+                  "position": "Agent",
+                  "interview_type": "tech",
+                  "finished_at": "2026-11-10T11:59:30Z",
+                  "report_id": "r1",
+                  "report_summary": {"overall": 0, "weak_domains": []}
+                }
+                """;
+        ResponseEntity<JsonNode> skipped = postInternal(empty, USER);
+        assertThat(skipped.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        // 同一事件重放：skip 审计行保持一条（幂等）
+        assertThat(postInternal(empty, USER).getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM learning_plan_skip
+                WHERE source_interview_id = 'iv-corrected-skip'
+                """).query(Long.class).single()).isEqualTo(1);
+
+        // 同一场次修正后（有短板）：skip 不能永久短路，应建计划并清掉审计行
+        ResponseEntity<JsonNode> created = postInternal("""
+                {
+                  "interview_id": "iv-corrected-skip",
+                  "user_id": "u1",
+                  "position": "Agent",
+                  "interview_type": "tech",
+                  "finished_at": "2026-11-10T11:59:30Z",
+                  "report_id": "r1",
+                  "report_summary": {
+                    "overall": 3.0,
+                    "weak_domains": [{"domain": "rag", "score": 2.0}]
+                  }
+                }
+                """, USER);
+
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM learning_plan
+                WHERE source_interview_id = 'iv-corrected-skip'
+                """).query(Long.class).single()).isEqualTo(1);
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM learning_plan_skip
+                WHERE source_interview_id = 'iv-corrected-skip'
+                """).query(Long.class).single()).isZero();
+    }
+
+    @Test
     void internal_from_report_user_header_mismatch_is_bad_request() {
         ResponseEntity<JsonNode> response = postInternal("""
                 {

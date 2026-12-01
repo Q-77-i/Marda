@@ -18,9 +18,15 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 _configured = False
+
+# Langfuse 的私有 TracerProvider 会在 turn_span 内把「当前 span」换成自己的 span；
+# 失败标记必须回到 OTel 的 interview.turn 上，否则 collector 的错误采样看不到
+# （P5-J9 审计：错误可能被当成功样本丢掉）。
+_turn_span: ContextVar[object | None] = ContextVar("marda_turn_span", default=None)
 
 # 会话 JWT / 票据可能出现在 WS 的 query 里（浏览器 WebSocket 不能带 Authorization 头）。
 # OTel ASGI middleware 会把 query 拼进 http.url / http.target / url.query；默认的
@@ -164,7 +170,7 @@ def mark_error(exc: BaseException) -> None:
     from opentelemetry import trace as otel_trace
     from opentelemetry.trace import Status, StatusCode
 
-    span = otel_trace.get_current_span()
+    span = _turn_span.get() or otel_trace.get_current_span()
     if span.is_recording():
         span.set_status(Status(StatusCode.ERROR, str(exc)))
 
@@ -185,5 +191,9 @@ def turn_span(interview_id: str, interview_type: str) -> Iterator[object | None]
     if langfuse_id:
         attributes["langfuse.trace_id"] = langfuse_id
     span = otel_trace.get_tracer("marda").start_span("interview.turn", attributes=attributes)
-    with otel_trace.use_span(span, end_on_exit=True):
-        yield span
+    token = _turn_span.set(span)
+    try:
+        with otel_trace.use_span(span, end_on_exit=True):
+            yield span
+    finally:
+        _turn_span.reset(token)

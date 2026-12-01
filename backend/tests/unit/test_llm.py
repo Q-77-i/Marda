@@ -549,3 +549,48 @@ async def test_断路器按模型隔离(install, monkeypatch):
 
     # flash 的断路器没被动过，照常出结果
     assert await llm.chat(MESSAGES) == "flash 正常"
+
+
+# ---- 全局槽续租（P5-J9）：长调用不能在租约到期后仍占着「别人的」槽 ----
+
+
+async def test_槽位续租循环持续续租(monkeypatch):
+    import asyncio
+
+    from app import coordination
+
+    calls = []
+
+    class _Coordinator:
+        async def renew_slot(self, lease):
+            calls.append(lease)
+            return True
+
+    monkeypatch.setattr(coordination, "get_coordinator", lambda *a, **k: _Coordinator())
+    lease = coordination.SlotLease(tier="flash", token="t", slot="0")
+
+    task = asyncio.create_task(llm._renew_slot_loop(lease, 0.01))
+    await asyncio.sleep(0.035)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(calls) >= 2
+
+
+async def test_槽位续租发现token不匹配就停止(monkeypatch):
+    import asyncio
+
+    from app import coordination
+
+    calls = []
+
+    class _Coordinator:
+        async def renew_slot(self, lease):
+            calls.append(lease)
+            return False
+
+    monkeypatch.setattr(coordination, "get_coordinator", lambda *a, **k: _Coordinator())
+    lease = coordination.SlotLease(tier="flash", token="t", slot="0")
+
+    await asyncio.wait_for(llm._renew_slot_loop(lease, 0.01), timeout=1.0)
+    assert len(calls) == 1

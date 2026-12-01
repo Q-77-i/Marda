@@ -103,6 +103,14 @@ async def test_释放槽位后又能取到(coordinator):
     assert await coordinator.acquire_slot("flash", timeout=0.2) is not None
 
 
+async def test_槽位可续租_释放后不可续(coordinator):
+    lease = await coordinator.acquire_slot("flash", timeout=0.2)
+    assert lease is not None
+    assert await coordinator.renew_slot(lease) is True
+    await coordinator.release_slot(lease)
+    assert await coordinator.renew_slot(lease) is False
+
+
 async def test_槽位按档位隔离(coordinator):
     flash = await coordinator.acquire_slot("flash", timeout=0.2)
     pro = await coordinator.acquire_slot("pro", timeout=0.2)

@@ -86,6 +86,14 @@ class Coordinator(Protocol):
         """释放 LLM 槽。"""
         ...
 
+    async def renew_slot(self, lease: SlotLease) -> bool:
+        """续租 LLM 槽；token 不匹配返回 False，后端异常抛 CoordinationUnavailable。
+
+        为什么需要：槽租约有 TTL（Redis `SET ... EX`），但 LLM 调用可能比 TTL 长；
+        没有续租时长调用会让第二个 worker 拿到同一个槽，全局并发上限失效。
+        """
+        ...
+
     async def put_tts_ticket(self, ticket: str, text: str, *, ttl_s: float) -> None:
         """存 TTS 播报票据（多 worker 共享；只存待播文本，不含音频）。"""
         ...
@@ -177,6 +185,15 @@ class MemoryCoordinator:
                             tier=tier, token=token, slot=str(index), backend="memory"
                         )
         return None
+
+    async def renew_slot(self, lease: SlotLease) -> bool:
+        async with self._lock:
+            slots = self._slots.get(lease.tier) or []
+            try:
+                index = int(lease.slot)
+            except ValueError:
+                return False
+            return 0 <= index < len(slots) and slots[index] == lease.token
 
     async def release_slot(self, lease: SlotLease) -> None:
         async with self._lock:
@@ -406,6 +423,19 @@ class RedisCoordinator:
             await self._client.eval(_RELEASE_LUA, 1, key, lease.token)
         except Exception as exc:  # noqa: BLE001 —— 释放失败靠 TTL 过期
             logger.warning("释放 LLM 槽失败（将等 TTL 过期）：%s", exc)
+
+    async def renew_slot(self, lease: SlotLease) -> bool:
+        if lease.backend == "memory":
+            return await self._fallback.renew_slot(lease)
+        key = f"llm:{lease.tier}:slot:{lease.slot}"
+        try:
+            renewed = await self._client.eval(
+                _RENEW_LUA, 1, key, lease.token, self._slot_lease_s * 1000
+            )
+        except Exception as exc:  # noqa: BLE001 —— 抖动让心跳继续重试
+            logger.warning("LLM 槽续租失败（继续重试）：%s", exc)
+            raise CoordinationUnavailable(f"LLM 槽续租失败：{exc}") from exc
+        return bool(renewed)
 
     # ---------- TTS 票据 ----------
 

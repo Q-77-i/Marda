@@ -838,7 +838,8 @@ export function InterviewClient({ interviewId }: { interviewId: string }) {
       setAnswered(m.answered_count);
       setTotal(m.question_count);
     },
-    done: () => setReportReady(true),
+    // 以服务端为准（旧后端缺字段时保持「就绪」兼容）；不能在报告未就绪时跳转
+    done: ({ report_ready }) => setReportReady(report_ready !== false),
     /// 降级提示（P2-M9）：不是错误、不清空输入——只把原因挂上横幅，面试继续
     degraded: ({ reason }) => setDegraded((prev) => (prev.includes(reason) ? prev : [...prev, reason])),
   };

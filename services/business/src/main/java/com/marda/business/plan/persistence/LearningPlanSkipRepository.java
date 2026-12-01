@@ -41,6 +41,16 @@ public class LearningPlanSkipRepository {
                 .optional();
     }
 
+    public int deleteByUserIdAndSourceInterviewId(String userId, String sourceInterviewId) {
+        return jdbc.sql("""
+                DELETE FROM learning_plan_skip
+                WHERE user_id = :userId AND source_interview_id = :sourceInterviewId
+                """)
+                .param("userId", userId)
+                .param("sourceInterviewId", sourceInterviewId)
+                .update();
+    }
+
     public int insertIfAbsent(LearningPlanSkip skip) {
         return jdbc.sql("""
                 INSERT INTO learning_plan_skip

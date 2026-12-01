@@ -681,11 +681,12 @@ class Service:
             await self.release_session(interview_id, token)
 
     async def delete_interview(self, interview_id: str, user_id: str) -> None:
-        """物理删除场次（T7a-R1）：checkpointer 线程 + 业务库三表 + 图片目录（P2-M6）。
+        """物理删除场次（T7a-R1）：业务库三表 + checkpointer 线程 + 图片目录（P2-M6）。
 
-        checkpointer 先删（线程是会话权威，删后 resume 即 404），业务库三表再删；
-        任一失败抛异常（500），保证不出现「列表没了但线程还在」的半删状态。
-        图片清理放最后且**只记日志不抛**——图是附属产物，不能因为它挡住场次删除。
+        **业务库先删**（列表/归属以它为准）：反过来先删 checkpoint 时，业务库删除
+        失败会留下「列表可见、点开永远 404」的场次。业务行删掉后线程即使清理失败
+        也只是存储侧孤儿（用户已看不到、也 resume 不了），记 error 供运维清理，
+        不把 500 抛给用户（重试只会 404）。图片清理放最后且**只记日志不抛**。
 
         **拿会话锁**（与消息端点同一把锁）：删的正是「正在被推进」的那场图，
         不锁的话可能出现「删线程的同时另一个 worker 正在往这条线程里写 checkpoint」
@@ -695,10 +696,19 @@ class Service:
         await self._require_owner(interview_id, user_id)
         token = await self.acquire_session(interview_id)
         try:
-            await self._g.checkpointer.adelete_thread(interview_id)
+            # **先删业务库行**：列表/归属都以它为准。反过来先删 checkpoint 时，
+            # 第二步失败会留下「列表里看得见、点开永远 404」的场次（P5-J9 审计）。
             await asyncio.to_thread(
                 db.delete_interview, self._settings.business_db, interview_id
             )
+            try:
+                await self._g.checkpointer.adelete_thread(interview_id)
+            except Exception as exc:  # noqa: BLE001 —— 业务行已删，用户侧删除已成立
+                # 线程成了存储侧孤儿：不把 500 抛给用户（重试只会 404），留错误日志清理。
+                logger.error(
+                    "删除场次 %s 的 checkpoint 失败（业务行已删，线程成为孤儿）：%s",
+                    interview_id, exc,
+                )
             await self._evict_user_caches(user_id, interview_id)
             await asyncio.to_thread(
                 images.remove_interview_images, self._settings.upload_dir, interview_id
