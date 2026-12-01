@@ -8,7 +8,9 @@
 
 ## 演示配置行
 
-环境配置：FEATURE_BRANCH = 功能分支修改（新增灰度开关 feature_flag = true）
+环境配置（冲突解决后合并双方修改）：
+- 功能分支：FEATURE_BRANCH 灰度开关 feature_flag = true
+- 主分支：MAIN_BRANCH 生产超时阈值 timeout = 600s
 
 ## 说明
 
