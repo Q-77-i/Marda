@@ -2,7 +2,7 @@
 
 import { ChevronDown, ChevronUp, FileUp, Play, Target, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -54,6 +54,8 @@ export function CreateForm() {
   const [difficulty, setDifficulty] = useState<string>(DIFFICULTY_OPTIONS[0].value);
   const [capacity, setCapacity] = useState<CapacityOption[] | null>(null);
   const [busy, setBusy] = useState(false);
+  // 双击「开始面试」会在 setBusy 触发的重渲染之前再次进入；ref 才是同步闸门
+  const startingRef = useRef(false);
   const [opening, setOpening] = useState("");
   const [error, setError] = useState<string | null>(null);
   // 简历（P2-M11 FR-28）：解析成功才有 resumeId 随创建发出；改动输入即作废已解析结果
@@ -127,6 +129,8 @@ export function CreateForm() {
   }
 
   async function handleStart() {
+    if (startingRef.current) return;
+    startingRef.current = true;
     setBusy(true);
     setError(null);
     setOpening("");
@@ -159,6 +163,7 @@ export function CreateForm() {
       router.push(`/interview/${interviewId}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建失败，请重试");
+      startingRef.current = false;
       setBusy(false);
     }
   }

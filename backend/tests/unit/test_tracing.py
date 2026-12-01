@@ -72,3 +72,49 @@ def test_redact_span_url_attributes_覆盖常见属性():
     assert span.attributes["http.request.header.authorization"] == "[REDACTED]"
     assert span.attributes["http.request.header.x-other"] == "keep"
     assert span.attributes["other"] == "untouched"
+
+
+# ---- 失败标记必须落在 OTel 的 interview.turn 上（P5-J9）----
+
+
+class _FakeSpan:
+    def __init__(self, recording=True):
+        self.recording = recording
+        self.status = None
+
+    def is_recording(self):
+        return self.recording
+
+    def set_status(self, status):
+        self.status = status
+
+
+def test_mark_error_优先标在_turn_span_上(monkeypatch):
+    """Langfuse 私有 provider 会替换 current span；错误不能标在不会导出到 Jaeger 的 span 上。"""
+    import opentelemetry.trace as otel
+
+    from opentelemetry.trace import StatusCode
+
+    outer, inner = _FakeSpan(), _FakeSpan()
+    monkeypatch.setattr(tracing, "enabled", lambda: True)
+    monkeypatch.setattr(otel, "get_current_span", lambda: inner)
+    token = tracing._turn_span.set(outer)
+    try:
+        tracing.mark_error(RuntimeError("boom"))
+    finally:
+        tracing._turn_span.reset(token)
+
+    assert outer.status.status_code is StatusCode.ERROR
+    assert inner.status is None
+
+
+def test_mark_error_无turn_span时回退当前span(monkeypatch):
+    import opentelemetry.trace as otel
+
+    from opentelemetry.trace import StatusCode
+
+    current = _FakeSpan()
+    monkeypatch.setattr(tracing, "enabled", lambda: True)
+    monkeypatch.setattr(otel, "get_current_span", lambda: current)
+    tracing.mark_error(RuntimeError("boom"))
+    assert current.status.status_code is StatusCode.ERROR

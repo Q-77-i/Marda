@@ -28,6 +28,8 @@ import com.marda.business.plan.persistence.LearningPlanSkipRepository;
 import com.marda.business.plan.persistence.LearningTaskRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -40,13 +42,14 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 /** 学习计划应用服务：事务边界在这里，SQL 在仓储里。 */
 @Service
 public class LearningPlanService {
+
+    private static final Logger log = LoggerFactory.getLogger(LearningPlanService.class);
 
     private final LearningPlanRepository plans;
     private final LearningTaskRepository tasks;
@@ -105,19 +108,20 @@ public class LearningPlanService {
             throw new BadRequestException("Idempotency-Key 必须等于 source_interview_id");
         }
 
-        Optional<LearningPlanSkip> existingSkip =
-                skips.findByUserIdAndSourceInterviewId(
-                        input.userId(), input.sourceInterviewId());
-        if (existingSkip.isPresent()) {
-            return CreatePlanResult.skipped(existingSkip.get().reason());
-        }
-
         PlanDecision decision = factory.decide(input);
         Instant now = clock.instant();
         if (decision instanceof PlanDecision.Skip skip) {
             skips.insertIfAbsent(new LearningPlanSkip(
                     UUID.randomUUID(), input.userId(), input.sourceInterviewId(), skip.reason(), now));
             return CreatePlanResult.skipped(skip.reason());
+        }
+
+        // 修正后的同一场次（例如报告补了短板）必须能建计划：旧的 skip 审计行只对
+        // 「仍然判定为 skip」的输入幂等，不能永久短路（P5-J9 审计）。
+        if (skips.deleteByUserIdAndSourceInterviewId(
+                input.userId(), input.sourceInterviewId()) > 0) {
+            log.info("同一场次修正后转为建计划，已清除 skip 审计行：user={} source={}",
+                    input.userId(), input.sourceInterviewId());
         }
 
         PlanDraft draft = ((PlanDecision.Create) decision).draft();

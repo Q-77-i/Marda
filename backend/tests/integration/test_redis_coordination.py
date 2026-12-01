@@ -79,6 +79,35 @@ async def test_LLM槽是全局的(coordinators):
 
 
 @requires_redis
+async def test_LLM槽可续租_长调用不会被第二个worker抢走():
+    """120s 租约没有续租时，超过 TTL 的长 LLM 调用会让全局槽翻倍（P5-J9 审计）。"""
+    import asyncio
+
+    from redis.asyncio import Redis
+
+    # 用独立 tier，避免同库其它用例遗留的 flash 槽位键干扰（CI 曾因此失败）
+    tier = f"renew-{uuid.uuid4().hex[:8]}"
+    a = RedisCoordinator(
+        Redis.from_url(REDIS_URL), slot_lease_s=1, slots={tier: 1}
+    )
+    b = RedisCoordinator(
+        Redis.from_url(REDIS_URL), slot_lease_s=1, slots={tier: 1}
+    )
+    try:
+        lease = await a.acquire_slot(tier, timeout=0.5)
+        assert lease is not None
+        await asyncio.sleep(0.6)
+        assert await a.renew_slot(lease) is True
+        await asyncio.sleep(0.6)  # t=1.2 > 原 TTL，< 续租后的 1.6
+        assert await b.acquire_slot(tier, timeout=0.05) is None
+        await asyncio.sleep(0.6)  # t=1.8 > 续租后的 TTL
+        assert await b.acquire_slot(tier, timeout=0.05) is not None
+    finally:
+        await a.close()
+        await b.close()
+
+
+@requires_redis
 async def test_tts票据跨worker共享(coordinators):
     """票据在 A 签发、GET 落到 B——必须仍能取到（P4 2 worker 的真实故障形态）。"""
     a, b = coordinators
