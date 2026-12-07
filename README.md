@@ -8,6 +8,7 @@
 ![Kafka 3.9](https://img.shields.io/badge/Kafka-3.9-231F20?logo=apachekafka&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![CI](https://github.com/Q-77-i/Marda/actions/workflows/ci.yml/badge.svg)](https://github.com/Q-77-i/Marda/actions/workflows/ci.yml)
+[![在 Socialistic 上试用 Marda 码达 · AI 模拟面试官](https://socialistic.ai/api/embed/marda-91b7e0?lang=zh)](https://socialistic.ai/zh/skill/marda-91b7e0?utm_source=github&utm_medium=readme&utm_campaign=20261204-niche-ai-sim-tools&utm_content=badge)
 
 为校招计算机学生打造的 **Agent 智能面试学习平台**：模拟面试 → 能力报告 → 短板定位 → 针对性学习，形成可复盘的闭环。
 
@@ -39,6 +40,8 @@
 ![决策回放：节点时间线，每步的节点、耗时与状态变化](docs/assets/trace-timeline.png)
 
 ## 快速开始
+
+先在浏览器里试跑一轮流程的话，可以直接[在线体验 Marda 模拟面试闭环](https://socialistic.ai/zh/skill/marda-91b7e0?utm_source=github&utm_medium=readme&utm_campaign=20261204-niche-ai-sim-tools&utm_content=hyperlink)；本地完整运行步骤如下：
 
 ```bash
 cp .env.example .env          # 填 DEEPSEEK_API_KEY / SILICONFLOW_API_KEY / JWT_SECRET
